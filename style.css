@@ -127,3 +127,37 @@ input,textarea,select{font-family:inherit;font-size:15px;color:var(--ink)}
 .spinner{width:26px;height:26px;border:3px solid var(--brand-soft);border-top-color:var(--brand);border-radius:50%;animation:spin .8s linear infinite;margin:24px auto}
 @keyframes spin{to{transform:rotate(360deg)}}
 .footer-note{text-align:center;color:var(--muted);font-size:11px;margin-top:18px}
+
+/* ===== حالات الضغط (تعمل باللمس) ===== */
+button, .btn, .place, .tabs button, .driver-chips button, select, a.btn {
+  -webkit-tap-highlight-color: rgba(0,0,0,.06);
+  touch-action: manipulation;
+  transition: transform .07s ease, filter .12s ease, background-color .12s ease, color .12s ease;
+}
+button:active, .btn:active, .place:active, .tabs button:active,
+.driver-chips button:active, a.btn:active, .qty button:active, select:active {
+  transform: scale(.965);
+  filter: brightness(.86);
+}
+.btn-primary:active, .qty button.add:active { filter: brightness(.82); }
+.place:active { background: #F1F6F5; filter: none; }
+.tabs button:active { background: #EAF3F1; }
+.driver-chips button:active { background: #E6F4F1; }
+button[disabled]:active, .btn[disabled]:active { transform: none; filter: none; }
+
+/* الهوفر للماوس بس، عشان ما يعلقش بعد اللمس */
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-ghost:hover { background: #F4F7F6; }
+  .place:hover { background: #FAFCFB; }
+  .tabs button:hover { color: var(--brand); }
+  .driver-chips button:hover { border-color: var(--brand); }
+}
+
+/* نص الطلب الحر */
+.req {
+  background: #F7FAF9; border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; margin: 8px 0; font-size: 14px; line-height: 1.7; white-space: pre-wrap;
+}
+.req b { display: block; font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 2px; }
+textarea#f-request { min-height: 92px; }
