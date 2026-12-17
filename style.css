@@ -182,3 +182,9 @@ button, .btn, .place, a.btn { cursor: pointer; }
 /* تبويبات لوحة التوزيع: أربعة أزرار بتلف بدل ما تتقطع */
 .dash-tabs{flex-wrap:wrap;overflow:visible;gap:6px}
 .dash-tabs button{padding:7px 12px;font-size:13px}
+
+/* صفوف اختيار الطيار */
+.driver-row { border-radius:12px; padding:10px; }
+.driver-row.sel { background:#ECFDF5; border:1px solid #0F766E; }
+.driver-row.off { opacity:.5; }
+.driver-row.off .btn { pointer-events:none; }
