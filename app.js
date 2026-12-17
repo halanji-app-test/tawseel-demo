@@ -154,6 +154,9 @@ const API = {
   listDrivers() {
     return this.req('drivers?select=id,name,phone,active,created_at&order=id.asc');
   },
+  patchDriver(id, patch) {
+    return this.req('drivers?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
   createDriver(d) {
     return this.req('drivers', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(d) }).then((r) => r && r[0]);
   },
@@ -207,6 +210,8 @@ const state = {
   account: null,         // حساب مسجل في تطبيق الواحد (عميل أو طيار)
   role: null,            // customer | driver
   customers: [],
+  chosenDriver: null,
+  geoAsked: false,
   driver: null,          // الطيار المسجل دخوله
   drivers: [],           // كل الطيارين المسجلين (من الداتابيز)
   authMode: 'login',     // login | signup
@@ -435,6 +440,8 @@ function customFormHTML() {
     <div class="error" id="unavail" style="margin-top:10px;margin-bottom:0;display:none">التوصيل مش متاح للمنطقة دي.</div>
   </div>
 
+  <div id="driver-picker"></div>
+
   <div class="card">
     <h2>ملخص الطلب</h2>
     <div class="item"><span id="fee-label">سعر التوصيل</span><b id="fee-val">—</b></div>
@@ -518,6 +525,8 @@ function checkoutHTML() {
     <div class="error" id="unavail" style="margin-top:10px;margin-bottom:0;display:none">التوصيل مش متاح للمنطقة دي.</div>
   </div>
 
+  <div id="driver-picker"></div>
+
   <button class="btn btn-primary btn-block" id="btn-confirm" ${canOrder ? '' : 'disabled'}>${state.busy ? 'جاري الإرسال…' : 'تأكيد الأوردر — ' + money(total)}</button>
   <div style="height:10px"></div>
   <button class="btn btn-ghost btn-block" data-go="home">رجوع</button>`;
@@ -593,6 +602,7 @@ function ordersPanel() {
         <span class="chip ${s.cls}">${s.label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      ${o.customer_picked ? `<div class="muted" style="font-size:12px">العميل اختار الطيار: <b>${esc(o.driver_name || '')}</b></div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : `<ul><li>${items}</li></ul>`}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
@@ -1018,6 +1028,64 @@ function updateFee() {
     btn.disabled = !ok;
     btn.textContent = state.busy ? 'جاري الإرسال…' : (custom ? 'أرسل الطلب' : 'تأكيد الأوردر — ' + money(total));
   }
+  renderDriverPicker();
+}
+
+/* ---------- اختيار الطيار من ناحية العميل ---------- */
+function kmBetween(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+function driverBusy(d) {
+  return state.orders.some((o) => String(o.driver_id) === String(d.id) && (o.status === 'assigned' || o.status === 'picked'));
+}
+function distText(km) {
+  if (km == null) return 'مكانه مش محدد';
+  if (km < 1) return Math.max(50, Math.round(km * 1000 / 50) * 50) + ' متر';
+  return km.toFixed(1) + ' كم';
+}
+function renderDriverPicker() {
+  const box = document.getElementById('driver-picker');
+  if (!box) return;
+  if (state.draft.lat == null) {
+    box.innerHTML = `<div class="card"><h2>اختار الطيار</h2>
+      <p class="muted" style="margin:0">حدد مكان التسليم الأول عشان تشوف الطيارين ومسافتهم منك.</p></div>`;
+    return;
+  }
+  const rows = state.drivers.map((d) => {
+    const busy = driverBusy(d);
+    const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
+    return { d, busy, dist };
+  }).sort((a, b) => (a.busy - b.busy) || ((a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist)));
+  box.innerHTML = `<div class="card">
+    <h2>اختار الطيار</h2>
+    <p class="muted" style="margin-top:-4px">الأقرب الأول. الطيار المشغول مش هينفع تختاره.</p>
+    ${rows.length ? rows.map(({ d, busy, dist }) => {
+      const chosen = state.chosenDriver && String(state.chosenDriver.id) === String(d.id);
+      return `<div class="item driver-row${busy ? ' off' : ''}${chosen ? ' sel' : ''}">
+        <div><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${distText(dist)}</div></div>
+        <div class="row" style="gap:8px;align-items:center">
+          <span class="chip ${busy ? 'picked' : 'new'}">${busy ? 'مشغول' : 'متاح'}</span>
+          ${chosen ? '<span class="chip assigned">مختار ✓</span>' : `<button class="btn btn-soft btn-sm" data-pick-driver="${d.id}" ${busy ? 'disabled' : ''}>اختار</button>`}
+        </div>
+      </div>`;
+    }).join('') : '<p class="muted" style="margin:0">مفيش طيارين مسجلين لسه.</p>'}
+    ${state.chosenDriver ? `<button class="btn btn-ghost btn-sm btn-block" id="btn-clear-driver" style="margin-top:8px">شيل الاختيار — الشركة تختار</button>` : ''}
+  </div>`;
+  box.querySelectorAll('[data-pick-driver]').forEach((b) => {
+    b.onclick = () => {
+      const d = state.drivers.find((x) => String(x.id) === String(b.dataset.pickDriver));
+      if (!d || driverBusy(d)) return;
+      state.chosenDriver = { id: d.id, name: d.name };
+      render();
+    };
+  });
+  const cl = document.getElementById('btn-clear-driver');
+  if (cl) cl.onclick = () => { state.chosenDriver = null; render(); };
 }
 
 async function placeOrder() {
@@ -1055,11 +1123,15 @@ async function placeOrder() {
     payment_method: 'cod',
     eta_min: CONFIG.etaMin,
     eta_max: CONFIG.etaMax,
-    status: 'new'
+    driver_id: state.chosenDriver ? state.chosenDriver.id : null,
+    driver_name: state.chosenDriver ? state.chosenDriver.name : null,
+    customer_picked: !!state.chosenDriver,
+    status: state.chosenDriver ? 'assigned' : 'new'
   };
   try {
     const created = await API.createOrder(payload);
     state.placedOrder = created;
+    state.chosenDriver = null;
     state.cart = {};
     state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' };
     state.busy = false;
@@ -1201,6 +1273,18 @@ function wireDriver() {
   };
   const me = state.driver;
   if (!me) return;
+  if (navigator.geolocation && !state.geoAsked) {
+    state.geoAsked = true;
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      const lat = Math.round(pos.coords.latitude * 1e5) / 1e5;
+      const lon = Math.round(pos.coords.longitude * 1e5) / 1e5;
+      if (me.lat != null && Math.abs(me.lat - lat) < 2e-4 && Math.abs(me.lon - lon) < 2e-4) return;
+      me.lat = lat; me.lon = lon;
+      persistDriver(me);
+      try { await API.patchDriver(me.id, { lat: lat, lon: lon, loc_at: new Date().toISOString() }); } catch (e) {}
+      if (state.route === 'driver') render();
+    }, () => {}, { timeout: 8000, maximumAge: 60000 });
+  }
   state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
     if (!node) return;
