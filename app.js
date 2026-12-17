@@ -1134,6 +1134,14 @@ function customerHTML() {
   const c = cartCount();
   return `${appbar(state.account && state.account.role === 'customer' ? 'أهلاً ' + state.account.name : '')}
   ${state.account && state.account.role === 'customer' ? `<div class="row" style="margin-bottom:10px">${profileBlock()}</div>` : ''}
+  <div class="card">
+    <h2>عايز إيه النهاردة؟</h2>
+    <p class="muted" style="margin-top:-4px">اطلب من متجر جاهز، أو من مندوب يجيبه لك من أي مكان.</p>
+    <div class="row" style="gap:10px;margin-top:8px">
+      <button class="btn btn-primary" id="btn-path-store" style="flex:1">🛒 اطلب من متجر</button>
+      <button class="btn btn-soft" id="btn-path-courier" style="flex:1">🛵 اطلب من مندوب</button>
+    </div>
+  </div>
   ${myOrdersHTML()}
   ${branchesHTML()}
   <div class="driver-chips" style="margin-bottom:12px">
@@ -2354,6 +2362,10 @@ function wire() {
     document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; if (b.dataset.mode === 'stores') state.view = 'stores'; else if (state.view === 'stores') state.view = 'home'; render(); }; });
     wireStore();
     wireProfile();
+    const pathStore = document.getElementById('btn-path-store');
+    if (pathStore) pathStore.onclick = () => { state.view = 'stores'; state.mode = 'stores'; render(); };
+    const pathCourier = document.getElementById('btn-path-courier');
+    if (pathCourier) pathCourier.onclick = () => { state.view = 'home'; state.mode = 'custom'; render(); };
     const openStores = document.getElementById('btn-open-stores');
     if (openStores) openStores.onclick = () => { state.view = 'stores'; render(); };
     const t = $('#btn-track');
