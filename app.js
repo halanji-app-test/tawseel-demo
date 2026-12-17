@@ -12,6 +12,7 @@ const CONFIG = {
   etaMin: 35,
   etaMax: 45,
   paymentLabel: 'كاش عند الاستلام',
+  pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
   supabaseUrl: 'https://lmvlqcjroikdkaxoqcjq.supabase.co',
   supabaseKey: 'sb_publishable_fLKf617gj-wLfsr1LOImWw_0-Oo0fe5',
   drivers: [
@@ -154,9 +155,10 @@ const API = {
 const state = {
   route: 'customer',
   view: 'home',                 // home | place | checkout | done | track
+  mode: 'custom',               // custom (طلب حر) | menu (أصناف جاهزة)
   restaurantId: null,
   cart: {},
-  draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null },
+  draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' },
   placedOrder: null,
   orders: [],
   zones: [],
@@ -284,6 +286,15 @@ function customerHTML() {
   if (state.view === 'track') return trackHTML();
   const c = cartCount();
   return `${appbar()}
+  <div class="driver-chips" style="margin-bottom:12px">
+    <button data-mode="custom" class="${state.mode === 'custom' ? 'on' : ''}">اطلب اللي محتاجه</button>
+    <button data-mode="menu" class="${state.mode === 'menu' ? 'on' : ''}">من المطاعم</button>
+  </div>
+  ${state.mode === 'custom' ? customFormHTML() : menuHomeHTML(c)}`;
+}
+
+function menuHomeHTML(c) {
+  return `
   <div class="card">
     <h2>المطاعم المتاحة</h2>
     <p class="muted" style="margin-top:-4px">اختار مطعم وابدأ أوردرك.</p>
@@ -296,8 +307,63 @@ function customerHTML() {
       <span class="muted">›</span>
     </button>`).join('')}
   ${c ? cartBar() : ''}
-  ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}
+  ${supportNote()}
   <div class="footer-note">نسخة تجريبية — الأوردرات بتتحفظ فعلياً في قاعدة البيانات.</div>`;
+}
+
+function supportNote() {
+  return state.supportPhone
+    ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>`
+    : '';
+}
+
+function customFormHTML() {
+  return `
+  <div class="card">
+    <h2>اطلب اللي محتاجه</h2>
+    <p class="muted" style="margin-top:-4px">اكتب طلبك بكلامك، وإحنا نوصّله لك.</p>
+    <div class="field"><label>طلبك</label>
+      <textarea id="f-request" placeholder="مثال: ٢ كشري من عند عبد المعبود، وسلطة">${esc(state.draft.request)}</textarea>
+    </div>
+    <div class="field"><label>اسم المحل (اختياري)</label>
+      <input id="f-shop" value="${esc(state.draft.shop)}" placeholder="مثال: عبد المعبود">
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>بياناتك</h2>
+    <div class="field"><label>الاسم</label><input id="f-name" value="${esc(state.draft.name)}" placeholder="اسمك"></div>
+    <div class="field"><label>الموبايل</label><input id="f-phone" value="${esc(state.draft.phone)}" inputmode="tel" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>العنوان (وصف المكان)</label><input id="f-address" value="${esc(state.draft.address)}" placeholder="مثال: شارع ٢٣ يوليو، عمارة ٥، الدور ٣"></div>
+    <div class="field"><label>ملاحظات (اختياري)</label><input id="f-notes" value="${esc(state.draft.notes)}" placeholder="أي تفاصيل تهم الطيار"></div>
+  </div>
+
+  <div class="card">
+    <h2>مكان التسليم على الخريطة</h2>
+    <p class="muted" style="margin-top:-4px">دوس على الخريطة عند مكانك، أو ابحث بالعنوان.</p>
+    <div class="search-wrap">
+      <input id="f-search" placeholder="اكتب اسم الشارع أو المنطقة">
+      <button class="btn btn-soft btn-sm" id="btn-search">ابحث</button>
+    </div>
+    <div class="map" id="map-pick"></div>
+    <div class="map-tools">
+      <button class="btn btn-ghost btn-sm" id="btn-geo">📍 موقعي الحالي</button>
+      <span class="muted" id="geo-info">${state.draft.lat != null ? 'تم تحديد الموقع' : 'لسه محددتش الموقع'}</span>
+    </div>
+    <div class="error" id="unavail" style="margin-top:10px;margin-bottom:0;display:none">التوصيل مش متاح للمنطقة دي.</div>
+  </div>
+
+  <div class="card">
+    <h2>ملخص الطلب</h2>
+    <div class="item"><span id="fee-label">سعر التوصيل</span><b id="fee-val">—</b></div>
+    <div class="item"><span>قيمة الطلب</span><b class="muted">تتأكد من الشركة</b></div>
+    <div class="item"><span>وقت التوصيل المتوقع</span><b>${etaRange()}</b></div>
+    <div class="item"><span>طريقة الدفع</span><b>${esc(CONFIG.paymentLabel)}</b></div>
+  </div>
+
+  <button class="btn btn-primary btn-block" id="btn-confirm" disabled>أرسل الطلب</button>
+  <div style="height:10px"></div>
+  ${supportNote()}`;
 }
 
 function cartBar() {
@@ -405,12 +471,15 @@ function trackHTML() {
     ${stepsHTML(o.status)}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : 'لسه بيتم تعيين طيار.'}</p>
   </div>
+  ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
   <div class="card">
-    <div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>
+    ${o.request_text
+      ? `<div class="item"><span>قيمة الطلب</span><b class="muted">تتأكد من الشركة</b></div>`
+      : `<div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>`}
     <div class="item"><span>التوصيل${o.zone_name ? ' — ' + esc(o.zone_name) : ''}</span><b>${money(o.delivery_fee)}</b></div>
     <div class="item"><span>متوقع الوصول</span><b>${etaClock(o)}</b></div>
     <div class="item"><span>طريقة الدفع</span><b>${esc(payText(o))}</b></div>
-    <div class="item"><b>الإجمالي</b><span class="total">${money(o.total)}</span></div>
+    ${o.request_text ? '' : `<div class="item"><b>الإجمالي</b><span class="total">${money(o.total)}</span></div>`}
   </div>
   <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
 }
@@ -440,7 +509,7 @@ function ordersPanel() {
         <span class="chip ${s.cls}">${s.label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
-      <ul><li>${items}</li></ul>
+      ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : `<ul><li>${items}</li></ul>`}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
         <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
@@ -548,6 +617,7 @@ function driverHTML() {
         <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : ''}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
         <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
@@ -595,9 +665,10 @@ function wire() {
   });
 
   if (state.route === 'customer') {
+    document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; render(); }; });
     const t = $('#btn-track');
     if (t) t.onclick = () => { state.view = 'track'; render(); };
-    if (state.view === 'checkout') wireCheckout();
+    if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
   }
   if (state.route === 'dash') wireDash();
   if (state.route === 'driver') wireDriver();
@@ -607,6 +678,7 @@ function wire() {
 function wireCheckout() {
   const bind = (id, key) => { const el = $('#' + id); if (el) el.oninput = () => { state.draft[key] = el.value; updateFee(); }; };
   bind('f-name', 'name'); bind('f-phone', 'phone'); bind('f-address', 'address'); bind('f-notes', 'notes');
+  bind('f-request', 'request'); bind('f-shop', 'shop');
 
   const node = $('#map-pick');
   if (node) {
@@ -662,26 +734,35 @@ function wireCheckout() {
 }
 
 function updateFee() {
+  const custom = state.mode === 'custom';
   const p = state.draft.lat != null ? { lat: state.draft.lat, lng: state.draft.lng } : null;
   const f = feeFor(p);
-  const total = itemsTotal() + (f.fee || 0);
+  const total = custom ? (f.fee || 0) : itemsTotal() + (f.fee || 0);
   const fl = $('#fee-label'), fv = $('#fee-val'), tv = $('#total-val'), un = $('#unavail'), gi = $('#geo-info'), btn = $('#btn-confirm');
-  if (fl) fl.textContent = 'التوصيل' + (f.zone ? ' — ' + f.zone.name : (f.reason === 'base' ? ' — سعر أساسي' : ''));
+  if (fl) fl.textContent = (custom ? 'سعر التوصيل' : 'التوصيل') + (f.zone ? ' — ' + f.zone.name : (f.reason === 'base' ? ' — سعر أساسي' : ''));
   if (fv) fv.textContent = f.fee == null ? '—' : money(f.fee);
   if (tv) tv.textContent = money(total);
   if (un) un.style.display = (f.reason === 'unavailable' && p) ? 'block' : 'none';
   if (gi) gi.textContent = p ? 'تم تحديد الموقع' : 'لسه محددتش الموقع';
-  const ok = !state.busy && state.draft.name.trim() && state.draft.phone.trim() && state.draft.address.trim() && p && f.fee != null;
-  if (btn) { btn.disabled = !ok; btn.textContent = state.busy ? 'جاري الإرسال…' : 'تأكيد الأوردر — ' + money(total); }
+  const reqOk = !custom || state.draft.request.trim().length > 0;
+  const ok = !state.busy && reqOk && state.draft.name.trim() && state.draft.phone.trim() && state.draft.address.trim() && p && f.fee != null;
+  if (btn) {
+    btn.disabled = !ok;
+    btn.textContent = state.busy ? 'جاري الإرسال…' : (custom ? 'أرسل الطلب' : 'تأكيد الأوردر — ' + money(total));
+  }
 }
 
 async function placeOrder() {
   if (state.busy) return;
-  const lines = cartLines();
-  if (!lines.length) return;
+  const custom = state.mode === 'custom';
+  const lines = custom ? [] : cartLines();
+  if (!custom && !lines.length) return;
+  if (custom && !state.draft.request.trim()) return;
   const f = feeFor({ lat: state.draft.lat, lng: state.draft.lng });
   if (f.fee == null) return;
-  const place = lines[0].place;
+  const place = custom
+    ? { id: 'custom', name: (state.draft.shop.trim() || CONFIG.pickupDefault.label), pickup: CONFIG.pickupDefault }
+    : lines[0].place;
   state.busy = true; state.error = '';
   updateFee();
   const payload = {
@@ -695,11 +776,13 @@ async function placeOrder() {
     pickup_lng: place.pickup.lng,
     drop_lat: state.draft.lat,
     drop_lng: state.draft.lng,
-    items: lines.map((l) => ({ name: l.item.name, qty: l.qty, price: l.item.price })),
-    items_total: itemsTotal(),
+    items: custom ? [] : lines.map((l) => ({ name: l.item.name, qty: l.qty, price: l.item.price })),
+    items_total: custom ? 0 : itemsTotal(),
     delivery_fee: f.fee,
     zone_name: f.zone ? f.zone.name : null,
-    total: itemsTotal() + f.fee,
+    total: (custom ? 0 : itemsTotal()) + f.fee,
+    request_text: custom ? state.draft.request.trim() : null,
+    shop_name: custom ? (state.draft.shop.trim() || null) : null,
     payment_method: 'cod',
     eta_min: CONFIG.etaMin,
     eta_max: CONFIG.etaMax,
@@ -709,7 +792,7 @@ async function placeOrder() {
     const created = await API.createOrder(payload);
     state.placedOrder = created;
     state.cart = {};
-    state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null };
+    state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' };
     state.busy = false;
     state.view = 'done';
     state.orders = await API.listOrders();
