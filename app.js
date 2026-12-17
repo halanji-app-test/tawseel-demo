@@ -745,6 +745,15 @@ function driverHTML() {
     <span class="muted">${esc(me.phone)}</span>
     <button class="btn btn-ghost btn-sm" id="btn-logout">تسجيل خروج</button>
   </div>
+  <div class="card">
+    <h2>موقعي</h2>
+    <p class="muted" style="margin-top:-4px">العميل بيشوف مسافتك منه. بنجيبه من الجي بي إس، ولو مش متاح اكتب منطقتك.</p>
+    <div class="search-wrap">
+      <input id="d-loc" placeholder="مثال: المناخ بورسعيد">
+      <button class="btn btn-soft btn-sm" id="btn-d-loc">حدّد</button>
+    </div>
+    <div class="muted" id="d-loc-info">${me.lat != null && me.lon != null ? 'موقعك متسجل ✓' : 'موقعك مش متسجل — العملاء هيشوفوا «مكانه مش محدد»'}</div>
+  </div>
   ${!mine.length ? `<div class="card empty">مفيش أوردرات معاك دلوقتي.</div>` : ''}
   ${mine.map((o) => `
     <div class="order">
@@ -1273,6 +1282,29 @@ function wireDriver() {
   };
   const me = state.driver;
   if (!me) return;
+  const dl = document.getElementById('btn-d-loc');
+  if (dl) dl.onclick = async () => {
+    const q = (document.getElementById('d-loc').value || '').trim();
+    if (!q) return;
+    dl.disabled = true;
+    dl.textContent = '…';
+    try {
+      const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=eg&q=' + encodeURIComponent(q));
+      const arr = await res.json();
+      if (!arr || !arr.length) throw new Error('notfound');
+      const lat = Math.round(parseFloat(arr[0].lat) * 1e5) / 1e5;
+      const lon = Math.round(parseFloat(arr[0].lon) * 1e5) / 1e5;
+      me.lat = lat; me.lon = lon;
+      persistDriver(me);
+      await API.patchDriver(me.id, { lat: lat, lon: lon, loc_at: new Date().toISOString() });
+      render();
+    } catch (e) {
+      dl.disabled = false;
+      dl.textContent = 'حدّد';
+      const info = document.getElementById('d-loc-info');
+      if (info) info.textContent = 'معرفناش نجيب المكان ده — جرّب تكتبه بشكل تاني.';
+    }
+  };
   if (navigator.geolocation && !state.geoAsked) {
     state.geoAsked = true;
     navigator.geolocation.getCurrentPosition(async (pos) => {
