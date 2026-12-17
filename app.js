@@ -206,6 +206,12 @@ const API = {
   listCompanies() {
     return this.req('companies?select=*&order=id.asc');
   },
+  createCompany(c) {
+    return this.req('companies', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]);
+  },
+  patchCompany(id, patch) {
+    return this.req('companies?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
   listMerchants() {
     return this.req('merchants?select=id,name,phone&order=id.asc');
   },
@@ -403,16 +409,26 @@ function render() {
    ============================================================ */
 function lockHTML() {
   const title = MODE_TITLE[state.appMode] || CONFIG.appName;
+  const isCompany = state.appMode === 'company';
+  const companies = state.companies || [];
   return `${appbar(title)}
   <div class="card">
     <h2>دخول ${esc(title)}</h2>
-    <p class="muted" style="margin-top:-4px">الشاشة دي محتاجة كود دخول.</p>
-    <div class="field"><label>الكود</label>
+    <p class="muted" style="margin-top:-4px">${isCompany ? 'ادخل كأدمن التطبيق بالكود، أو كشركة بحسابها.' : 'الشاشة دي محتاجة كود دخول.'}</p>
+    <div class="field"><label>كود الأدمن</label>
       <input id="f-code" inputmode="numeric" autocomplete="off" placeholder="اكتب الكود">
     </div>
     <div class="error" id="code-err" style="display:none">الكود غلط، جرّب تاني.</div>
-    <button class="btn btn-primary btn-block" id="btn-unlock">دخول</button>
+    <button class="btn btn-primary btn-block" id="btn-unlock">دخول الأدمن</button>
   </div>
+  ${isCompany ? `<div class="card">
+    <h2>دخول شركة</h2>
+    <p class="muted" style="margin-top:-4px">كل شركة بتشوف أوردراتها وطيارينها وكشفها هي بس.</p>
+    ${companies.length ? `<div class="field"><label>الشركة</label><select id="co-login-id">${companies.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="field"><label>كلمة الدخول</label><input id="co-login-pass" type="password" placeholder="********"></div>
+    <div class="error" id="co-login-err" style="display:none">كلمة الدخول غلط.</div>
+    <button class="btn btn-soft btn-block" id="btn-company-login">دخول الشركة</button>` : '<p class="muted" style="margin:0">مفيش شركات مسجلة لسه.</p>'}
+  </div>` : ''}
   <div class="footer-note">نسخة تجريبية — الكود بيتم التأكد منه على الجهاز.</div>`;
 }
 
@@ -425,6 +441,23 @@ function wireLock() {
   };
   if (btn) btn.onclick = tryUnlock;
   if (inp) inp.onkeydown = (e) => { if (e.key === 'Enter') tryUnlock(); };
+  const cbtn = document.getElementById('btn-company-login');
+  if (cbtn) {
+    const goCompany = () => {
+      const sel = document.getElementById('co-login-id');
+      const pass = document.getElementById('co-login-pass');
+      const cerr = document.getElementById('co-login-err');
+      const c = (state.companies || []).find((x) => String(x.id) === String(sel && sel.value));
+      if (!c) return;
+      if (String((pass && pass.value) || '').trim() !== String(c.password || '1234')) { if (cerr) cerr.style.display = 'block'; return; }
+      state.companyId = c.id; state.dashTab = 'orders'; state.locked = false; state.error = '';
+      try { sessionStorage.setItem('tawseel.company', String(c.id)); } catch (e) {}
+      lock(state.appMode); render();
+    };
+    cbtn.onclick = goCompany;
+    const cp = document.getElementById('co-login-pass');
+    if (cp) cp.onkeydown = (e) => { if (e.key === 'Enter') goCompany(); };
+  }
 }
 
 /* ============================================================
@@ -1058,21 +1091,53 @@ function stepsHTML(status) {
     `<div class="${i <= idx ? 'on' : ''}"><div class="bar"></div>${STATUS[s].label}</div>`).join('')}</div>`;
 }
 
+/* ===== نطاق الشركة: لو شركة داخلة بحسابها بتشوف شغلها هي بس ===== */
+function myCompany() { return state.companyId ? state.companies.find((c) => String(c.id) === String(state.companyId)) : null; }
+function myDrivers() { return state.companyId ? state.drivers.filter((d) => String(d.company_id) === String(state.companyId)) : state.drivers; }
+function inMyCompany(o) {
+  if (!state.companyId) return true;
+  const cid = String(state.companyId);
+  if (o.company_id && String(o.company_id) === cid) return true;
+  return myDrivers().some((d) => String(d.id) === String(o.driver_id));
+}
+function scopedOrders() { return state.orders.filter(inMyCompany); }
+
 function dashHTML() {
-  return `${appbar('لوحة التوزيع')}
+  const comp = myCompany();
+  const openComplaints = state.complaints.filter((c) => c.status !== 'resolved').filter((c) => !comp || !c.order_id || scopedOrders().some((o) => String(o.id) === String(c.order_id))).length;
+  const allTabs = [
+    ['orders', 'الأوردرات'],
+    ['zones', 'أسعار التوصيل'],
+    ['drivers', 'الطيارين'],
+    ['customers', 'العملاء'],
+    ['gov', 'المحافظات'],
+    ['companies', 'الشركات'],
+    ['complaints', 'الشكاوى' + (openComplaints ? ' (' + openComplaints + ')' : '')],
+    ['notifs', '🔔 الإشعارات'],
+    ['settings', 'الإعدادات']
+  ];
+  const adminOnly = { zones: 1, customers: 1, companies: 1, settings: 1 };
+  const tabs = allTabs.filter(([k]) => !comp || !adminOnly[k]);
+  const tab = comp && adminOnly[state.dashTab] ? 'orders' : state.dashTab;
+  const body = tab === 'orders' ? ordersPanel()
+    : tab === 'zones' ? zonesPanel()
+    : tab === 'drivers' ? driversPanel()
+    : tab === 'customers' ? customersPanel()
+    : tab === 'notifs' ? notifsPanel()
+    : tab === 'gov' ? govPanel()
+    : tab === 'complaints' ? complaintsPanel()
+    : tab === 'companies' ? companiesPanel()
+    : settingsPanel();
+  return `${appbar(comp ? comp.name : 'لوحة التوزيع')}
+  ${comp ? `<div class="card"><div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+    <div><b>${esc(comp.name)}</b><div class="muted" style="font-size:12px">${esc(comp.gov || '')} · عمولة ${money(num(comp.commission_per_order) || 0)} لكل أوردر</div></div>
+    <button class="btn btn-ghost btn-sm" id="btn-company-out">خروج</button>
+  </div></div>` : ''}
   <div class="driver-chips dash-tabs" style="margin-bottom:14px">
-    <button data-dashtab="orders" class="${state.dashTab === 'orders' ? 'on' : ''}">الأوردرات</button>
-    <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
-    <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
-    <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
-    <button data-dashtab="gov" class="${state.dashTab === 'gov' ? 'on' : ''}">المحافظات</button>
-    <button data-dashtab="companies" class="${state.dashTab === 'companies' ? 'on' : ''}">الشركات</button>
-    <button data-dashtab="complaints" class="${state.dashTab === 'complaints' ? 'on' : ''}">الشكاوى${state.complaints.filter((c) => c.status !== 'resolved').length ? ' (' + state.complaints.filter((c) => c.status !== 'resolved').length + ')' : ''}</button>
-    <button data-dashtab="notifs" class="${state.dashTab === 'notifs' ? 'on' : ''}">🔔 الإشعارات</button>
-    <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
+    ${tabs.map(([k, label]) => `<button data-dashtab="${k}" class="${tab === k ? 'on' : ''}">${label}</button>`).join('')}
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : (state.dashTab === 'complaints' ? complaintsPanel() : (state.dashTab === 'companies' ? companiesPanel() : settingsPanel())))))))}`;
+  ${body}`;
 }
 
 function ordersPanel() {
@@ -1083,7 +1148,7 @@ function ordersPanel() {
     if (state.logTo) { const d = new Date(o.created_at); if (d > new Date(state.logTo + 'T23:59:59')) return false; }
     return true;
   };
-  const localOrders = state.orders.filter((o) => (o.order_type || 'local') !== 'gov').filter(inRange);
+  const localOrders = scopedOrders().filter((o) => (o.order_type || 'local') !== 'gov').filter(inRange);
   const queue = localOrders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
   const shown = queue.concat(localOrders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
   const queueNote = queue.length
@@ -1147,12 +1212,12 @@ function dirsUrl(o) {
 }
 
 function driversPanel() {
-  if (!state.drivers.length) {
+  if (!myDrivers().length) {
     return `<div class="card empty">مفيش طيارين مسجلين لسه.<br>الطيار بيعمل حسابه من تطبيق الطيار.</div>`;
   }
   return `<div class="card"><h2>الطيارين المسجلين</h2>
     <p class="muted" style="margin-top:-4px">الحالة بتتحدث لوحده حسب الأوردرات المفتوحة.</p></div>
-  ${state.drivers.map((d) => {
+  ${myDrivers().map((d) => {
     const mine = state.orders.filter((o) => String(o.driver_id) === String(d.id));
     const open = mine.filter((o) => o.status === 'assigned' || o.status === 'picked');
     const busy = open.length > 0;
@@ -1172,7 +1237,7 @@ function driversPanel() {
 
 function orderEvents() {
   const ev = [];
-  state.orders.forEach((o) => {
+  scopedOrders().forEach((o) => {
     const t = o.updated_at || o.created_at;
     if (o.status === 'delivered' && o.driver_name) ev.push({ at: t, text: o.driver_name + ' سلّم الأوردر ' + ordNo(o.id) + ' وبقى متاح' });
     else if (o.status === 'assigned' && o.driver_name) ev.push({ at: t, text: (o.customer_picked ? 'العميل اختار ' + o.driver_name + ' للأوردر ' : 'الأوردر ' + ordNo(o.id) + ' اتعيّن أوتوماتيك لـ') + (o.customer_picked ? ordNo(o.id) : o.driver_name) });
@@ -1222,8 +1287,22 @@ function notifsPanel() {
 const GOV_STATUS = { new: 'جديد', assigned: 'مع مندوب المحافظات', picked: 'في الطريق', delivered: 'اتسلّم' };
 
 function companiesPanel() {
-  if (!state.companies.length) return `<div class="card empty">مفيش شركات مسجلة لسه.</div>`;
-  return state.companies.map((c) => {
+  const comp = myCompany();
+  const list = comp ? [comp] : state.companies;
+  const govs = ['كل المحافظات'].concat(Object.keys(CONFIG.govPrices).sort());
+  const form = comp ? '' : `<div class="card">
+    <h2>إضافة شركة</h2>
+    <p class="muted" style="margin-top:-4px">كل شركة ليها طياريها وحسابها وكلمة دخول لوحدها.</p>
+    <div class="field"><label>اسم الشركة</label><input id="co-name" placeholder="مثال: شركة النيل للتوصيل"></div>
+    <div class="field"><label>المحافظة</label><select id="co-gov">${govs.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select></div>
+    <div class="field"><label>موبايل الشركة</label><input id="co-phone" inputmode="tel" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>عمولة التطبيق لكل أوردر (ج.م)</label><input id="co-commission" inputmode="numeric" placeholder="5"></div>
+    <div class="field"><label>كلمة دخول الشركة</label><input id="co-pass" placeholder="1234" value="1234"></div>
+    <div class="error" id="co-err" style="display:none"></div>
+    <button class="btn btn-primary btn-block" id="btn-co-add">إضافة الشركة</button>
+  </div>`;
+  if (!list.length) return form || `<div class="card empty">مفيش شركات مسجلة لسه.</div>`;
+  return form + list.map((c) => {
     const drv = state.drivers.filter((d) => String(d.company_id) === String(c.id));
     const ids = drv.map((d) => String(d.id));
     const ords = state.orders.filter((o) => (o.company_id && String(o.company_id) === String(c.id)) || (o.driver_id && ids.indexOf(String(o.driver_id)) >= 0));
@@ -1249,13 +1328,19 @@ function companiesPanel() {
           </div>`;
         }).join('') : '<div class="muted" style="font-size:12px">مفيش طيارين على الشركة دي.</div>'}
       </div>
+      ${comp ? '' : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px">
+        <input data-co-commission="${c.id}" inputmode="numeric" value="${num(c.commission_per_order) || 0}" style="max-width:120px" placeholder="عمولة">
+        <input data-co-pass="${c.id}" value="${esc(c.password || '')}" style="max-width:140px" placeholder="كلمة الدخول">
+        <button class="btn btn-soft btn-sm" data-co-save="${c.id}">حفظ</button>
+      </div>`}
     </div>`;
   }).join('');
 }
 
 function complaintsPanel() {
-  if (!state.complaints.length) return `<div class="card empty">مفيش شكاوى لسه.</div>`;
-  return state.complaints.map((c) => `<div class="order">
+  const list = state.complaints.filter((c) => !state.companyId || (c.order_id && scopedOrders().some((o) => String(o.id) === String(c.order_id))));
+  if (!list.length) return `<div class="card empty">مفيش شكاوى لسه.</div>`;
+  return list.map((c) => `<div class="order">
     <div class="head"><span class="num">شكوى #${c.id}</span>
       <span class="chip ${c.status === 'resolved' ? 'delivered' : 'new'}">${c.status === 'resolved' ? 'اتحلت' : 'مفتوحة'}</span></div>
     <div><b>${esc(c.customer_name || '')}</b> · <span class="muted">${esc(c.customer_phone || '')}</span></div>
@@ -1271,7 +1356,7 @@ function complaintsPanel() {
 }
 
 function govPanel() {
-  const list = state.orders.filter((o) => o.order_type === 'gov').sort((a, b) => b.id - a.id);
+  const list = scopedOrders().filter((o) => o.order_type === 'gov').sort((a, b) => b.id - a.id);
   const couriers = state.drivers.filter((d) => (d.kind || 'driver') === 'courier');
   if (!list.length) return `<div class="card empty">مفيش شحنات محافظات لسه.<br>العميل بيعملها من «شحن لمحافظة» في التطبيق.</div>`;
   return list.map((o) => `<div class="order">
@@ -1313,8 +1398,8 @@ function customersPanel() {
   }
   return `<div class="card"><h2>العملاء المسجلين</h2>
     <p class="muted" style="margin-top:-4px">اللي عملوا حساب من التطبيق.</p></div>
-  ${state.customers.map((c) => {
-    const mine = state.orders.filter((o) => String(o.customer_id) === String(c.id));
+  ${state.customers.filter((c) => !state.companyId || scopedOrders().some((o) => String(o.customer_id) === String(c.id))).map((c) => {
+    const mine = scopedOrders().filter((o) => String(o.customer_id) === String(c.id));
     return `<div class="order">
       <div class="head"><span class="num">${esc(c.name)}</span><span class="chip new">${mine.length} أوردر</span></div>
       <div class="muted">${esc(c.phone)}</div>
@@ -1943,6 +2028,37 @@ async function placeOrder() {
 /* ---------- لوحة التوزيع ---------- */
 function wireDash() {
   document.querySelectorAll('[data-dashtab]').forEach((b) => { b.onclick = () => { state.dashTab = b.dataset.dashtab; render(); }; });
+  const cout = document.getElementById('btn-company-out');
+  if (cout) cout.onclick = () => { state.companyId = null; state.dashTab = 'orders'; try { sessionStorage.removeItem('tawseel.company'); } catch (e) {} state.locked = true; render(); };
+  const coAdd = document.getElementById('btn-co-add');
+  if (coAdd) coAdd.onclick = async () => {
+    const errBox = document.getElementById('co-err');
+    const fail = (m) => { if (errBox) { errBox.textContent = m; errBox.style.display = 'block'; } };
+    const name = ((document.getElementById('co-name') || {}).value || '').trim();
+    const gov = (document.getElementById('co-gov') || {}).value || '';
+    const phone = ((document.getElementById('co-phone') || {}).value || '').trim();
+    const commission = num((document.getElementById('co-commission') || {}).value);
+    const pass = (((document.getElementById('co-pass') || {}).value || '').trim()) || '1234';
+    if (name.length < 3) return fail('اكتب اسم الشركة.');
+    if (!/^01[0-9]{9}$/.test(phone)) return fail('رقم موبايل الشركة مش مظبوط.');
+    coAdd.disabled = true;
+    try {
+      await API.createCompany({ name, gov, phone, commission_per_order: commission, password: pass });
+      await refreshNow();
+    } catch (e) { coAdd.disabled = false; fail('الشركة مروحتش، جرّب تاني.'); }
+  };
+  document.querySelectorAll('[data-co-save]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.coSave;
+      const cEl = document.querySelector('[data-co-commission="' + id + '"]');
+      const pEl = document.querySelector('[data-co-pass="' + id + '"]');
+      b.disabled = true;
+      try {
+        await API.patchCompany(id, { commission_per_order: num(cEl && cEl.value), password: ((pEl && pEl.value) || '').trim() || '1234' });
+        await refreshNow();
+      } catch (e) { b.disabled = false; }
+    };
+  });
   const snd = document.getElementById('btn-sound');
   if (snd) snd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const tst = document.getElementById('btn-test-sound');
@@ -2297,6 +2413,11 @@ async function init() {
   if (state.appMode) {
     state.route = MODE_ROUTE[state.appMode];
     state.locked = state.appMode === 'company' && !unlocked(state.appMode);
+    if (state.appMode === 'company') {
+      let cid = null;
+      try { cid = sessionStorage.getItem('tawseel.company'); } catch (e) {}
+      if (cid) { state.companyId = Number(cid) || null; if (state.companyId) state.locked = false; }
+    }
   }
   try {
     const [orders, zones, settings, drivers, customers, merchants, complaints] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers(), API.listMerchants(), API.listComplaints()]);
