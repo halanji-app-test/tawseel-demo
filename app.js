@@ -65,7 +65,7 @@ const money = (n) => `${Number(n || 0).toFixed(0)} ${CONFIG.currency}`;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ordNo = (id) => '\u2066#' + String(id).padStart(3, '0') + '\u2069';
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-const etaRange = () => `${CONFIG.etaMin}–${CONFIG.etaMax} دقيقة`;
+const etaRange = () => `من ${CONFIG.etaMin} إلى ${CONFIG.etaMax} دقيقة`;
 function etaClock(o) {
   if (!o || !o.created_at) return `${etaRange()}`;
   const t0 = new Date(o.created_at).getTime();
@@ -75,7 +75,7 @@ function etaClock(o) {
     const ap = h >= 12 ? 'م' : 'ص'; h = h % 12 || 12;
     return `${h}:${m} ${ap}`;
   };
-  return `${fmt(num(o.eta_min) || CONFIG.etaMin)} – ${fmt(num(o.eta_max) || CONFIG.etaMax)}`;
+  return `من ${fmt(num(o.eta_min) || CONFIG.etaMin)} إلى ${fmt(num(o.eta_max) || CONFIG.etaMax)}`;
 }
 const payText = (o) => (o && o.payment_method && o.payment_method !== 'cod') ? o.payment_method : CONFIG.paymentLabel;
 
