@@ -1834,9 +1834,16 @@ function renderDriverPicker() {
       <p class="muted" style="margin:0">حدد مكان التسليم الأول عشان تشوف الطيارين ومسافتهم منك.</p></div>`;
     return;
   }
-  const localCompanyIds = state.companies.filter((c) => c.gov !== 'كل المحافظات').map((c) => String(c.id));
+  const govNow = state.draft.gov || '';
+  const companyServes = (d) => {
+    if (!d.company_id) return true;
+    const c = state.companies.find((x) => String(x.id) === String(d.company_id));
+    if (!c) return true;
+    if (!c.gov || c.gov === 'كل المحافظات') return true;
+    return govNow ? c.gov === govNow : true;
+  };
   const rows = state.drivers.filter((d) => (d.kind || 'driver') !== 'courier')
-    .filter((d) => !d.company_id || !localCompanyIds.length || localCompanyIds.indexOf(String(d.company_id)) >= 0)
+    .filter(companyServes)
     .map((d) => {
     const busy = driverBusy(d);
     const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
