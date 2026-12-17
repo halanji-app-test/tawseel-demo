@@ -1342,6 +1342,10 @@ async function refreshNow() {
     state.orders = await API.listOrders();
     state.signature = signatureOf(state.orders);
   } catch (e) {}
+  try {
+    state.drivers = await API.listDrivers();
+    state.customers = await API.listCustomers();
+  } catch (e) {}
   render();
 }
 
