@@ -982,32 +982,6 @@ function stepsHTML(status) {
     `<div class="${i <= idx ? 'on' : ''}"><div class="bar"></div>${STATUS[s].label}</div>`).join('')}</div>`;
 }
 
-function trackHTML() {
-  const o = state.placedOrder;
-  if (!o) { state.view = 'home'; return customerHTML(); }
-  return `${appbar('حالة الأوردر')}
-  <div class="card">
-    <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
-    ${stepsHTML(o.status)}
-    ${(o.driver_name && (o.status === 'assigned' || o.status === 'picked')) ? `<div class="notice ok">تم تعيين طيار: <b>${esc(o.driver_name)}</b> — في السكة عليك.</div>` : ''}
-    <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
-  </div>
-  ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
-  <div class="card">
-    ${o.request_text
-      ? `<div class="item"><span>قيمة الطلب</span><b class="muted">تتأكد من الشركة</b></div>`
-      : `<div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>`}
-    <div class="item"><span>التوصيل${o.zone_name ? ' — ' + esc(o.zone_name) : ''}</span><b>${money(o.delivery_fee)}</b></div>
-    <div class="item"><span>متوقع الوصول</span><b>${etaClock(o)}</b></div>
-    <div class="item"><span>طريقة الدفع</span><b>${esc(payText(o))}</b></div>
-    ${o.request_text ? '' : `<div class="item"><b>الإجمالي</b><span class="total">${money(o.total)}</span></div>`}
-  </div>
-  <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
-}
-
-/* ============================================================
-   لوحة التوزيع
-   ============================================================ */
 function dashHTML() {
   return `${appbar('لوحة التوزيع')}
   <div class="driver-chips dash-tabs" style="margin-bottom:14px">
