@@ -217,6 +217,8 @@ const API = {
   createProduct(p) { return this.req('products', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(p) }).then((r) => r && r[0]); },
   patchProduct(id, patch) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) }); },
   deleteProduct(id) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }); },
+  listPenalties() { return this.req('driver_penalties?select=*&order=id.desc&limit=300'); },
+  createPenalty(p) { return this.req('driver_penalties', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(p) }).then((r) => r && r[0]); },
   listCategories() { return this.req('categories?select=*&order=sort.asc,id.asc'); },
   createCategory(c) { return this.req('categories', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]); },
   deleteCategory(id) { return this.req('categories?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }); },
@@ -331,6 +333,7 @@ const state = {
   storeMerchantId: null,
   storeCart: {},
   storeGov: '',
+  penalties: [],
   storeQuery: '',
   storeCat: '',
   storeCoupon: null,
@@ -1480,6 +1483,16 @@ function savedAddresses() {
     .filter((o) => { if (seen[o.address_text]) return false; seen[o.address_text] = 1; return true; })
     .slice(0, 4);
 }
+function penaltyPoints(driverId) {
+  return (state.penalties || []).filter((p) => String(p.driver_id) === String(driverId)).reduce((a, p) => a + (num(p.points) || 0), 0);
+}
+function effectiveRating(driverId) {
+  const base = ratingAvg('driver', driverId);
+  const pen = penaltyPoints(driverId);
+  if (base == null && !pen) return null;
+  const val = (base == null ? 5 : base) - pen;
+  return Math.max(0, Math.round(val * 10) / 10);
+}
 function ratingAvg(type, id) {
   const list = state.ratings.filter((r) => r.target_type === type && (id == null || String(r.target_id) === String(id)));
   if (!list.length) return null;
@@ -1788,14 +1801,15 @@ function driversPanel() {
     const mine = state.orders.filter((o) => String(o.driver_id) === String(d.id));
     const open = mine.filter((o) => o.status === 'assigned' || o.status === 'picked');
     const busy = open.length > 0;
-    const rt = ratingAvg('driver', d.id);
+    const rt = effectiveRating(d.id);
+    const pen = penaltyPoints(d.id);
     const loc = d.loc_at ? 'آخر تحديث للموقع: ' + relTime(d.loc_at) : 'الموقع مش متسجل';
     return `<div class="order">
       <div class="head">
         <span class="num">${esc(d.name)}</span>
         <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول — معاه أوردر' + (open[0] ? ' ' + ordNo(open[0].id) : '') : 'متاح'}</span>
       </div>
-      <div class="muted">${esc(d.phone)}${rt != null ? ' · ⭐ ' + rt : ''}</div>
+      <div class="muted">${esc(d.phone)}${rt != null ? ' · ⭐ ' + rt : ''}${pen ? ' · خصم رفض ' + (Math.round(pen * 10) / 10) : ''}</div>
       <div class="muted" style="font-size:12px">${esc(loc)}${d.lat != null ? ' · (' + Number(d.lat).toFixed(4) + ', ' + Number(d.lon).toFixed(4) + ')' : ''}</div>
       <div class="row" style="margin-top:8px">
         <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
@@ -1891,9 +1905,10 @@ function companiesPanel() {
           const dOrds = state.orders.filter((o) => String(o.driver_id) === String(d.id));
           const dDone = dOrds.filter((o) => o.status === 'delivered');
           const dCash = dDone.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0);
-          const rt = ratingAvg('driver', d.id);
+          const rt = effectiveRating(d.id);
+          const pen = penaltyPoints(d.id);
           return `<div class="item" style="border-top:1px solid var(--line);padding-top:6px">
-            <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)} · ${dOrds.length} أوردر · ${rt != null ? '⭐ ' + rt : 'بدون تقييم'}</div></span>
+            <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)} · ${dOrds.length} أوردر · ${rt != null ? '⭐ ' + rt : 'بدون تقييم'}${pen ? ' · خصم ' + (Math.round(pen * 10) / 10) : ''}</div></span>
             <b>${money(dCash)}</b>
           </div>`;
         }).join('') : '<div class="muted" style="font-size:12px">مفيش طيارين على الشركة دي.</div>'}
@@ -2147,6 +2162,20 @@ function driverHTML() {
     <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
     <div class="item"><span>مستحق (شغال عليه)</span><b>${money(mine.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
     <div class="item"><span>عدد الأوردرات المسلّمة</span><b>${done.length}</b></div>
+  </div>
+  <div class="card">
+    <h2>تقييمي</h2>
+    ${(() => {
+      const base = ratingAvg('driver', me.id);
+      const pen = penaltyPoints(me.id);
+      const eff = effectiveRating(me.id);
+      const myPen = (state.penalties || []).filter((p) => String(p.driver_id) === String(me.id)).slice(0, 5);
+      return `<div class="item"><span>تقييم العملاء</span><b>${base != null ? '⭐ ' + base : 'لسه مفيش تقييم'}</b></div>
+      <div class="item"><span>خصم الرفض</span><b>${pen ? '− ' + (Math.round(pen * 10) / 10) : 'مفيش'}</b></div>
+      <div class="item"><span>تقييمك النهائي</span><b>${eff != null ? '⭐ ' + eff : '—'}</b></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">كل أوردر بترفضه بيتخصم منه نص نجمة.${myPen.length ? '' : ' ومفيش عليك أي خصم لحد دلوقتي.'}</div>
+      ${myPen.length ? myPen.map((p) => `<div class="muted" style="font-size:12px;margin-top:4px">• ${esc(p.reason || 'رفض أوردر')}${p.order_id ? ' — أوردر ' + ordNo(p.order_id) : ''} · ${dateText(p.created_at)}</div>`).join('') : ''}`;
+    })()}
   </div>
   ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
     `<div class="item"><span>${ordNo(o.id)} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
@@ -2949,6 +2978,7 @@ function wireDriver() {
       if (!d) return;
       b.disabled = true;
       try {
+        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(oid), points: 0.5, reason: 'رفض أوردر وحوّله لطيار تاني' }).catch(() => {});
         await API.patchOrder(oid, { driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString() });
         state.rejectFor = null;
         await refreshNow();
@@ -2959,6 +2989,7 @@ function wireDriver() {
     b.onclick = async () => {
       b.disabled = true;
       try {
+        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(b.dataset.drvQueue), points: 0.5, reason: 'رفض أوردر ورجّعه للطابور' }).catch(() => {});
         await API.patchOrder(b.dataset.drvQueue, { driver_id: null, driver_name: null, status: 'waiting', assigned_at: null, company_id: null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), canceled_at: null, cancel_reason: null });
         state.rejectFor = null;
         await refreshNow();
@@ -3113,6 +3144,7 @@ function saveCache() {
       complaints: (state.complaints || []).slice(0, 80),
       ratings: (state.ratings || []).slice(0, 200),
       zones: state.zones || [],
+      penalties: state.penalties || [],
       supportPhone: state.supportPhone || ''
     };
     localStorage.setItem('tawseel.cache', JSON.stringify(snap));
@@ -3132,6 +3164,7 @@ function restoreCache() {
     if (Array.isArray(c.complaints)) state.complaints = c.complaints;
     if (Array.isArray(c.ratings)) state.ratings = c.ratings;
     if (Array.isArray(c.zones)) state.zones = c.zones;
+    if (Array.isArray(c.penalties)) state.penalties = c.penalties;
     if (c.supportPhone) state.supportPhone = c.supportPhone;
     state.signature = signatureOf(state.orders);
     return true;
@@ -3201,6 +3234,7 @@ async function init() {
     state.companies = extra[1] || [];
     state.products = extra[2] || [];
     state.categories = extra[3] || [];
+    state.penalties = await API.listPenalties().catch(() => state.penalties);
     saveCache();
     render();
   } catch (e) {
