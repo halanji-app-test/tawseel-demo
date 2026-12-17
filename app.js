@@ -1070,9 +1070,12 @@ function renderDriverPicker() {
     const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
     return { d, busy, dist };
   }).sort((a, b) => ((a.dist == null ? 1 : 0) - (b.dist == null ? 1 : 0)) || ((a.dist == null ? 0 : a.dist) - (b.dist == null ? 0 : b.dist)) || (a.busy - b.busy));
+  const anyFree = rows.some((r) => !r.busy);
   box.innerHTML = `<div class="card">
     <h2>اختار الطيار</h2>
     <p class="muted" style="margin-top:-4px">الأقرب الأول. الطيار المشغول مش هينفع تختاره.</p>
+    ${rows.length && !anyFree ? `<div class="notice">كل الطيارين مشغولين — الشركة هتختارلك أول طيار فاضي.</div>` : ''}
+    ${!rows.length ? `<div class="notice">مفيش طيارين مسجلين — الشركة هتختارلك أول طيار فاضي.</div>` : ''}
     ${rows.length ? rows.map(({ d, busy, dist }) => {
       const chosen = state.chosenDriver && String(state.chosenDriver.id) === String(d.id);
       return `<div class="item driver-row${busy ? ' off' : ''}${chosen ? ' sel' : ''}">
