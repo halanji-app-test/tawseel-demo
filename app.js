@@ -142,6 +142,15 @@ const API = {
       body: JSON.stringify(Object.assign({ updated_at: new Date().toISOString() }, patch))
     });
   },
+  listDrivers() {
+    return this.req('drivers?select=id,name,phone,active,created_at&order=id.asc');
+  },
+  createDriver(d) {
+    return this.req('drivers', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(d) }).then((r) => r && r[0]);
+  },
+  findDriverByPhone(phone) {
+    return this.req('drivers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
+  },
   listZones() {
     return this.req('zones?select=*&order=id.asc');
   },
@@ -186,7 +195,10 @@ const state = {
   signature: '',
   maps: [],
   dashTab: 'orders',
-  driverId: localStorage.getItem('tawseel.driver') || null,
+  driver: null,          // الطيار المسجل دخوله
+  drivers: [],           // كل الطيارين المسجلين (من الداتابيز)
+  authMode: 'login',     // login | signup
+  authError: '',
   supportPhone: '',
   openMap: {},
   mapZoom: 14,
@@ -544,10 +556,11 @@ function dashHTML() {
   <div class="driver-chips" style="margin-bottom:14px">
     <button data-dashtab="orders" class="${state.dashTab === 'orders' ? 'on' : ''}">الأوردرات</button>
     <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
+    <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : settingsPanel())}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : settingsPanel()))}`;
 }
 
 function ordersPanel() {
@@ -574,11 +587,13 @@ function ordersPanel() {
       ${state.openMap && state.openMap[o.id] ? `<div class="map" id="dash-map-${o.id}" style="margin-top:10px"></div>` : ''}
       <div class="row" style="margin-top:10px">
         ${o.status === 'new' || !o.driver_id
-          ? `<select class="btn btn-ghost btn-sm" data-driver-select="${o.id}" style="flex:1">
-               <option value="">اختار طيار…</option>
-               ${CONFIG.drivers.map((d) => `<option value="${d.id}" ${o.driver_id === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
-             </select>
-             <button class="btn btn-primary btn-sm" data-assign="${o.id}">تعيين</button>`
+          ? (state.drivers.length
+              ? `<select class="btn btn-ghost btn-sm" data-driver-select="${o.id}" style="flex:1">
+                   <option value="">اختار طيار…</option>
+                   ${state.drivers.map((d) => `<option value="${d.id}" ${String(o.driver_id) === String(d.id) ? 'selected' : ''}>${esc(d.name)} — ${esc(d.phone)}</option>`).join('')}
+                 </select>
+                 <button class="btn btn-primary btn-sm" data-assign="${o.id}">تعيين</button>`
+              : `<span class="muted">مفيش طيارين مسجلين — يسجلوا من تطبيق الطيار.</span>`)
           : `<span class="muted">الطيار: <b>${esc(o.driver_name)}</b></span>
              <button class="btn btn-ghost btn-sm" data-reassign="${o.id}">تغيير الطيار</button>`}
       </div>
@@ -589,6 +604,30 @@ function ordersPanel() {
 
 function dirsUrl(o) {
   return `https://www.google.com/maps/dir/?api=1&origin=${o.pickup_lat},${o.pickup_lng}&destination=${o.drop_lat},${o.drop_lng}&travelmode=driving`;
+}
+
+function driversPanel() {
+  if (!state.drivers.length) {
+    return `<div class="card empty">مفيش طيارين مسجلين لسه.<br>الطيار بيعمل حسابه من تطبيق الطيار.</div>`;
+  }
+  return `<div class="card"><h2>الطيارين المسجلين</h2>
+    <p class="muted" style="margin-top:-4px">الحالة بتتحدث لوحده حسب الأوردرات المفتوحة.</p></div>
+  ${state.drivers.map((d) => {
+    const mine = state.orders.filter((o) => String(o.driver_id) === String(d.id));
+    const open = mine.filter((o) => o.status === 'assigned' || o.status === 'picked');
+    const busy = open.length > 0;
+    return `<div class="order">
+      <div class="head">
+        <span class="num">${esc(d.name)}</span>
+        <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول' : 'متاح'}</span>
+      </div>
+      <div class="muted">${esc(d.phone)}</div>
+      <div class="row" style="margin-top:8px">
+        <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
+        <span class="muted">إجمالي أوردراته: <b>${mine.length}</b></span>
+      </div>
+    </div>`;
+  }).join('')}`;
 }
 
 function zonesPanel() {
@@ -645,7 +684,7 @@ function settingsPanel() {
     <div class="item"><span>الاسم</span><b>${esc(CONFIG.appName)}</b></div>
     <div class="item"><span>اللون</span><b style="color:${esc(CONFIG.brandColor)}">${esc(CONFIG.brandColor)}</b></div>
     <div class="item"><span>عدد المطاعم</span><b>${CONFIG.restaurants.length}</b></div>
-    <div class="item"><span>عدد الطيارين</span><b>${CONFIG.drivers.length}</b></div>
+    <div class="item"><span>عدد الطيارين المسجلين</span><b>${state.drivers.length}</b></div>
   </div>`;
 }
 
@@ -653,15 +692,16 @@ function settingsPanel() {
    شاشة الطيار
    ============================================================ */
 function driverHTML() {
-  const me = CONFIG.drivers.find((d) => d.id === state.driverId);
-  const mine = state.orders.filter((o) => o.driver_id === state.driverId && o.status !== 'delivered');
-  const done = state.orders.filter((o) => o.driver_id === state.driverId && o.status === 'delivered');
-  return `${appbar(me ? 'الطيار: ' + me.name : 'شاشة الطيار')}
-  <div class="driver-chips">
-    ${CONFIG.drivers.map((d) => `<button data-driver="${d.id}" class="${state.driverId === d.id ? 'on' : ''}">${esc(d.name)}</button>`).join('')}
+  if (!state.driver) return authHTML();
+  const me = state.driver;
+  const mine = state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered');
+  const done = state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status === 'delivered');
+  return `${appbar('الطيار: ' + me.name)}
+  <div class="row" style="margin-bottom:10px">
+    <span class="muted">${esc(me.phone)}</span>
+    <button class="btn btn-ghost btn-sm" id="btn-logout">تسجيل خروج</button>
   </div>
-  ${!me ? `<div class="card empty">اختار اسمك من فوق عشان تشوف أوردراتك.</div>` : ''}
-  ${me && !mine.length ? `<div class="card empty">مفيش أوردرات معاك دلوقتي.</div>` : ''}
+  ${!mine.length ? `<div class="card empty">مفيش أوردرات معاك دلوقتي.</div>` : ''}
   ${mine.map((o) => `
     <div class="order">
       <div class="head">
@@ -692,9 +732,68 @@ function driverHTML() {
   ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}`;
 }
 
-/* ============================================================
-   ربط الأحداث
-   ============================================================ */
+function authHTML() {
+  const login = state.authMode === 'login';
+  return `${appbar('تطبيق الطيار')}
+  <div class="driver-chips" style="margin-bottom:12px">
+    <button data-auth="login" class="${login ? 'on' : ''}">دخول</button>
+    <button data-auth="signup" class="${login ? '' : 'on'}">إنشاء حساب طيار</button>
+  </div>
+  ${state.authError ? `<div class="error">${esc(state.authError)}</div>` : ''}
+  <div class="card">
+    <h2>${login ? 'دخول الطيار' : 'حساب طيار جديد'}</h2>
+    ${login ? '' : `<div class="field"><label>الاسم</label><input id="a-name" placeholder="اسمك"></div>`}
+    <div class="field"><label>الموبايل</label><input id="a-phone" inputmode="tel" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>الباسوورد</label><input id="a-pass" type="password" placeholder="********"></div>
+    <button class="btn btn-primary btn-block" id="btn-auth">${login ? 'دخول' : 'إنشاء الحساب'}</button>
+  </div>
+  <div class="footer-note">الحساب بيتخزن في قاعدة البيانات وبيظهر في لوحة الشركة.</div>`;
+}
+
+function persistDriver(d) {
+  try { localStorage.setItem('tawseel.driver', JSON.stringify({ id: d.id, name: d.name, phone: d.phone })); } catch (e) {}
+}
+function restoreDriver() {
+  try {
+    const raw = localStorage.getItem('tawseel.driver');
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return d && d.id ? d : null;
+  } catch (e) { return null; }
+}
+
+function wireDriverAuth() {
+  document.querySelectorAll('[data-auth]').forEach((b) => {
+    b.onclick = () => { state.authMode = b.dataset.auth; state.authError = ''; render(); };
+  });
+  const btn = $('#btn-auth');
+  if (!btn) return;
+  btn.onclick = async () => {
+    const phone = ($('#a-phone').value || '').trim();
+    const pass = ($('#a-pass').value || '').trim();
+    const nameEl = $('#a-name');
+    const name = nameEl ? (nameEl.value || '').trim() : '';
+    if (!phone || !pass || (state.authMode === 'signup' && !name)) { state.authError = 'كمّل البيانات كلها الأول.'; render(); return; }
+    btn.disabled = true;
+    try {
+      if (state.authMode === 'signup') {
+        const existing = await API.findDriverByPhone(phone);
+        if (existing) { state.authError = 'الرقم ده مسجل قبل كده — ادخل بيه.'; state.authMode = 'login'; render(); return; }
+        const d = await API.createDriver({ name: name, phone: phone, password: pass });
+        state.driver = d; persistDriver(d); state.authError = '';
+      } else {
+        const d = await API.findDriverByPhone(phone);
+        if (!d || d.password !== pass) { state.authError = 'الرقم أو الباسوورد غلط.'; btn.disabled = false; render(); return; }
+        state.driver = d; persistDriver(d); state.authError = '';
+      }
+      await refreshNow();
+    } catch (e) {
+      state.authError = 'حصلت مشكلة، جرّب تاني.';
+      btn.disabled = false;
+      render();
+    }
+  };
+}
 function wire() {
   document.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { state.view = b.dataset.go; state.error = ''; render(); }; });
   document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => { state.restaurantId = b.dataset.place; state.view = 'place'; render(); }; });
@@ -723,7 +822,7 @@ function wire() {
     if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
   }
   if (state.route === 'dash') wireDash();
-  if (state.route === 'driver') wireDriver();
+  if (state.route === 'driver') { if (state.driver) wireDriver(); else wireDriverAuth(); }
 }
 
 /* ---------- صفحة العميل ---------- */
@@ -886,10 +985,10 @@ function wireDash() {
       const sel = document.querySelector('[data-driver-select="' + id + '"]');
       const did = sel && sel.value;
       if (!did) { alert('اختار طيار الأول'); return; }
-      const d = CONFIG.drivers.find((x) => x.id === did);
+      const d = state.drivers.find((x) => String(x.id) === String(did));
       b.disabled = true;
       try {
-        await API.patchOrder(id, { driver_id: d.id, driver_name: d.name, status: 'assigned' });
+        await API.patchOrder(id, { driver_id: String(d.id), driver_name: d.name, status: 'assigned' });
         await refreshNow();
       } catch (e) { alert('التعيين مروحش، جرّب تاني.'); b.disabled = false; }
     };
@@ -974,10 +1073,15 @@ function wireDash() {
 
 /* ---------- شاشة الطيار ---------- */
 function wireDriver() {
-  document.querySelectorAll('[data-driver]').forEach((b) => {
-    b.onclick = () => { state.driverId = b.dataset.driver; localStorage.setItem('tawseel.driver', state.driverId); render(); };
-  });
-  state.orders.filter((o) => o.driver_id === state.driverId && o.status !== 'delivered').forEach((o) => {
+  const lo = $('#btn-logout');
+  if (lo) lo.onclick = () => {
+    state.driver = null;
+    try { localStorage.removeItem('tawseel.driver'); } catch (e) {}
+    render();
+  };
+  const me = state.driver;
+  if (!me) return;
+  state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
     if (!node) return;
     const map = mountMap(node, [o.pickup_lat, o.pickup_lng], 13);
@@ -993,9 +1097,6 @@ function wireDriver() {
   });
 }
 
-/* ============================================================
-   التحديث التلقائي
-   ============================================================ */
 function signatureOf(list) {
   return (list || []).map((o) => o.id + ':' + o.status + ':' + (o.driver_id || '')).join('|');
 }
@@ -1046,12 +1147,14 @@ function applySettings(rows) {
 async function init() {
   if (state.appMode) {
     state.route = MODE_ROUTE[state.appMode];
-    state.locked = state.appMode !== 'customer' && !unlocked(state.appMode);
+    state.locked = state.appMode === 'company' && !unlocked(state.appMode);
   }
   try {
-    const [orders, zones, settings] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*')]);
+    const [orders, zones, settings, drivers] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers()]);
     state.orders = orders || [];
     state.zones = zones || [];
+    state.drivers = drivers || [];
+    if (state.appMode === 'driver') state.driver = restoreDriver();
     applySettings(settings);
     state.signature = signatureOf(state.orders);
   } catch (e) {
