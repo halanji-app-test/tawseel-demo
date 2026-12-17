@@ -60,15 +60,15 @@ const STATUS = {
 };
 
 /* وضع التطبيق: اللينك يقدر يفتح على شاشة واحدة (?app=customer|driver|company) */
-const APP_MODES = ['customer', 'driver', 'company'];
+const APP_MODES = ['customer', 'driver', 'company', 'app'];
 const APP_MODE = (() => {
   try {
     const p = new URLSearchParams(location.search).get('app');
     return APP_MODES.indexOf(p) >= 0 ? p : null;
   } catch (e) { return null; }
 })();
-const MODE_ROUTE = { customer: 'customer', driver: 'driver', company: 'dash' };
-const MODE_TITLE = { customer: 'توصيل العميل', driver: 'توصيل الطيار', company: 'توصيل الشركة' };
+const MODE_ROUTE = { customer: 'customer', driver: 'driver', company: 'dash', app: 'customer' };
+const MODE_TITLE = { customer: 'توصيل العميل', driver: 'توصيل الطيار', company: 'توصيل الشركة', app: 'توصيل' };
 function unlocked(mode) {
   try { return sessionStorage.getItem('tawseel.unlock.' + mode) === '1'; } catch (e) { return false; }
 }
@@ -142,6 +142,15 @@ const API = {
       body: JSON.stringify(Object.assign({ updated_at: new Date().toISOString() }, patch))
     });
   },
+  listCustomers() {
+    return this.req('customers?select=id,name,phone,created_at&order=id.asc');
+  },
+  createCustomer(c) {
+    return this.req('customers', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]);
+  },
+  findCustomerByPhone(phone) {
+    return this.req('customers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
+  },
   listDrivers() {
     return this.req('drivers?select=id,name,phone,active,created_at&order=id.asc');
   },
@@ -195,6 +204,9 @@ const state = {
   signature: '',
   maps: [],
   dashTab: 'orders',
+  account: null,         // حساب مسجل في تطبيق الواحد (عميل أو طيار)
+  role: null,            // customer | driver
+  customers: [],
   driver: null,          // الطيار المسجل دخوله
   drivers: [],           // كل الطيارين المسجلين (من الداتابيز)
   authMode: 'login',     // login | signup
@@ -263,6 +275,11 @@ function render() {
   document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
   renderTabs();
   const app = $('#app');
+  if (state.appMode === 'app' && !state.account) {
+    if (state.role) { app.innerHTML = authHTML(); wireAuth(); }
+    else { app.innerHTML = roleHTML(); wireRole(); }
+    return;
+  }
   if (state.locked) { app.innerHTML = lockHTML(); wireLock(); return; }
   if (state.route === 'customer') app.innerHTML = customerHTML();
   else if (state.route === 'dash') app.innerHTML = dashHTML();
@@ -349,7 +366,8 @@ function customerHTML() {
   if (state.view === 'done') return doneHTML();
   if (state.view === 'track') return trackHTML();
   const c = cartCount();
-  return `${appbar()}
+  return `${appbar(state.account && state.account.role === 'customer' ? 'أهلاً ' + state.account.name : '')}
+  ${myOrdersHTML()}
   <div class="driver-chips" style="margin-bottom:12px">
     <button data-mode="custom" class="${state.mode === 'custom' ? 'on' : ''}">اطلب اللي محتاجه</button>
     <button data-mode="menu" class="${state.mode === 'menu' ? 'on' : ''}">من المطاعم</button>
@@ -557,10 +575,11 @@ function dashHTML() {
     <button data-dashtab="orders" class="${state.dashTab === 'orders' ? 'on' : ''}">الأوردرات</button>
     <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
+    <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : settingsPanel()))}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : settingsPanel())))}`;
 }
 
 function ordersPanel() {
@@ -626,6 +645,21 @@ function driversPanel() {
         <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
         <span class="muted">إجمالي أوردراته: <b>${mine.length}</b></span>
       </div>
+    </div>`;
+  }).join('')}`;
+}
+
+function customersPanel() {
+  if (!state.customers.length) {
+    return `<div class="card empty">مفيش عملاء مسجلين لسه.<br>العميل بيعمل حسابه من تطبيق توصيل.</div>`;
+  }
+  return `<div class="card"><h2>العملاء المسجلين</h2>
+    <p class="muted" style="margin-top:-4px">اللي عملوا حساب من التطبيق.</p></div>
+  ${state.customers.map((c) => {
+    const mine = state.orders.filter((o) => String(o.customer_id) === String(c.id));
+    return `<div class="order">
+      <div class="head"><span class="num">${esc(c.name)}</span><span class="chip new">${mine.length} أوردر</span></div>
+      <div class="muted">${esc(c.phone)}</div>
     </div>`;
   }).join('')}`;
 }
@@ -732,22 +766,125 @@ function driverHTML() {
   ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}`;
 }
 
+function roleHTML() {
+  return `${appbar('أهلاً بيك')}
+  <div class="card">
+    <h2>انت مين؟</h2>
+    <p class="muted" style="margin-top:-4px">اختار نوع حسابك عشان نكمل.</p>
+  </div>
+  <button class="place" data-role="customer">
+    <span class="icon">🛒</span>
+    <span style="flex:1"><b>أنا عميل</b><small>اطلب اللي محتاجه وتابعه</small></span>
+    <span class="muted">›</span>
+  </button>
+  <button class="place" data-role="driver">
+    <span class="icon">🛵</span>
+    <span style="flex:1"><b>أنا طيار</b><small>استلم الأوردرات وسلّمها</small></span>
+    <span class="muted">›</span>
+  </button>
+  <div class="footer-note">الحساب بيتخزن في قاعدة البيانات وبيظهر في لوحة الشركة.</div>`;
+}
+
+function wireRole() {
+  document.querySelectorAll('[data-role]').forEach((b) => {
+    b.onclick = () => { state.role = b.dataset.role; state.authMode = 'login'; state.authError = ''; render(); };
+  });
+}
+
 function authHTML() {
   const login = state.authMode === 'login';
-  return `${appbar('تطبيق الطيار')}
+  const isDriver = state.role === 'driver';
+  const who = isDriver ? 'الطيار' : 'العميل';
+  return `${appbar('تطبيق ' + (isDriver ? 'الطيار' : 'العميل'))}
   <div class="driver-chips" style="margin-bottom:12px">
     <button data-auth="login" class="${login ? 'on' : ''}">دخول</button>
-    <button data-auth="signup" class="${login ? '' : 'on'}">إنشاء حساب طيار</button>
+    <button data-auth="signup" class="${login ? '' : 'on'}">إنشاء حساب ${who}</button>
   </div>
   ${state.authError ? `<div class="error">${esc(state.authError)}</div>` : ''}
   <div class="card">
-    <h2>${login ? 'دخول الطيار' : 'حساب طيار جديد'}</h2>
+    <h2>${login ? 'دخول ' + who : 'حساب ' + who + ' جديد'}</h2>
     ${login ? '' : `<div class="field"><label>الاسم</label><input id="a-name" placeholder="اسمك"></div>`}
     <div class="field"><label>الموبايل</label><input id="a-phone" inputmode="tel" placeholder="01xxxxxxxxx"></div>
     <div class="field"><label>الباسوورد</label><input id="a-pass" type="password" placeholder="********"></div>
     <button class="btn btn-primary btn-block" id="btn-auth">${login ? 'دخول' : 'إنشاء الحساب'}</button>
   </div>
+  ${state.appMode === 'app' ? `<button class="btn btn-ghost btn-block" id="btn-back-role">رجوع</button>` : ''}
   <div class="footer-note">الحساب بيتخزن في قاعدة البيانات وبيظهر في لوحة الشركة.</div>`;
+}
+
+function persistAccount(a) {
+  try { localStorage.setItem('tawseel.account', JSON.stringify(a)); } catch (e) {}
+}
+function restoreAccount() {
+  try {
+    const raw = localStorage.getItem('tawseel.account');
+    if (!raw) return null;
+    const a = JSON.parse(raw);
+    return a && a.id && a.role ? a : null;
+  } catch (e) { return null; }
+}
+
+function wireAuth() {
+  document.querySelectorAll('[data-auth]').forEach((b) => {
+    b.onclick = () => { state.authMode = b.dataset.auth; state.authError = ''; render(); };
+  });
+  const back = $('#btn-back-role');
+  if (back) back.onclick = () => { state.role = null; state.authError = ''; render(); };
+  const btn = $('#btn-auth');
+  if (!btn) return;
+  btn.onclick = async () => {
+    const phone = ($('#a-phone').value || '').trim();
+    const pass = ($('#a-pass').value || '').trim();
+    const nameEl = $('#a-name');
+    const name = nameEl ? (nameEl.value || '').trim() : '';
+    const isDriver = state.role === 'driver';
+    if (!phone || !pass || (state.authMode === 'signup' && !name)) { state.authError = 'كمّل البيانات كلها الأول.'; render(); return; }
+    btn.disabled = true;
+    try {
+      const api = isDriver
+        ? { find: API.findDriverByPhone.bind(API), create: API.createDriver.bind(API) }
+        : { find: API.findCustomerByPhone.bind(API), create: API.createCustomer.bind(API) };
+      let rec;
+      if (state.authMode === 'signup') {
+        const existing = await api.find(phone);
+        if (existing) { state.authError = 'الرقم ده مسجل قبل كده — ادخل بيه.'; state.authMode = 'login'; render(); return; }
+        rec = await api.create({ name: name, phone: phone, password: pass });
+      } else {
+        rec = await api.find(phone);
+        if (!rec || rec.password !== pass) { state.authError = 'الرقم أو الباسوورد غلط.'; btn.disabled = false; render(); return; }
+      }
+      const account = { role: state.role, id: rec.id, name: rec.name, phone: rec.phone };
+      state.account = account;
+      persistAccount(account);
+      state.authError = '';
+      if (isDriver) { state.driver = rec; persistDriver(rec); state.route = 'driver'; }
+      else {
+        state.route = 'customer';
+        state.view = 'home';
+        state.draft.name = rec.name || '';
+        state.draft.phone = rec.phone || '';
+      }
+      await refreshNow();
+    } catch (e) {
+      state.authError = 'حصلت مشكلة، جرّب تاني.';
+      btn.disabled = false;
+      render();
+    }
+  };
+}
+
+function myOrdersHTML() {
+  if (!state.account || state.account.role !== 'customer') return '';
+  const mine = state.orders.filter((o) => String(o.customer_id) === String(state.account.id));
+  return `<div class="card">
+    <div class="row"><h2>أوردراتي</h2>
+      <button class="btn btn-ghost btn-sm" id="btn-logout-c">تسجيل خروج</button></div>
+    ${mine.length ? mine.slice(0, 5).map((o) => `
+      <div class="item">
+        <span>${ordNo(o.id)} · <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></span>
+        <button class="btn btn-ghost btn-sm" data-track="${o.id}">تابع</button>
+      </div>`).join('') : `<p class="muted" style="margin:0">مفيش أوردرات لسه — ابدأ أوردرك من تحت.</p>`}
+  </div>`;
 }
 
 function persistDriver(d) {
@@ -762,38 +899,6 @@ function restoreDriver() {
   } catch (e) { return null; }
 }
 
-function wireDriverAuth() {
-  document.querySelectorAll('[data-auth]').forEach((b) => {
-    b.onclick = () => { state.authMode = b.dataset.auth; state.authError = ''; render(); };
-  });
-  const btn = $('#btn-auth');
-  if (!btn) return;
-  btn.onclick = async () => {
-    const phone = ($('#a-phone').value || '').trim();
-    const pass = ($('#a-pass').value || '').trim();
-    const nameEl = $('#a-name');
-    const name = nameEl ? (nameEl.value || '').trim() : '';
-    if (!phone || !pass || (state.authMode === 'signup' && !name)) { state.authError = 'كمّل البيانات كلها الأول.'; render(); return; }
-    btn.disabled = true;
-    try {
-      if (state.authMode === 'signup') {
-        const existing = await API.findDriverByPhone(phone);
-        if (existing) { state.authError = 'الرقم ده مسجل قبل كده — ادخل بيه.'; state.authMode = 'login'; render(); return; }
-        const d = await API.createDriver({ name: name, phone: phone, password: pass });
-        state.driver = d; persistDriver(d); state.authError = '';
-      } else {
-        const d = await API.findDriverByPhone(phone);
-        if (!d || d.password !== pass) { state.authError = 'الرقم أو الباسوورد غلط.'; btn.disabled = false; render(); return; }
-        state.driver = d; persistDriver(d); state.authError = '';
-      }
-      await refreshNow();
-    } catch (e) {
-      state.authError = 'حصلت مشكلة، جرّب تاني.';
-      btn.disabled = false;
-      render();
-    }
-  };
-}
 function wire() {
   document.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { state.view = b.dataset.go; state.error = ''; render(); }; });
   document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => { state.restaurantId = b.dataset.place; state.view = 'place'; render(); }; });
@@ -816,13 +921,25 @@ function wire() {
   });
 
   if (state.route === 'customer') {
+    const lc = $('#btn-logout-c');
+    if (lc) lc.onclick = () => {
+      state.account = null; state.role = null;
+      try { localStorage.removeItem('tawseel.account'); } catch (e) {}
+      render();
+    };
+    document.querySelectorAll('[data-track]').forEach((b) => {
+      b.onclick = () => {
+        const o = state.orders.find((x) => String(x.id) === String(b.dataset.track));
+        if (o) { state.placedOrder = o; state.view = 'track'; render(); }
+      };
+    });
     document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; render(); }; });
     const t = $('#btn-track');
     if (t) t.onclick = () => { state.view = 'track'; render(); };
     if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
   }
   if (state.route === 'dash') wireDash();
-  if (state.route === 'driver') { if (state.driver) wireDriver(); else wireDriverAuth(); }
+  if (state.route === 'driver') { if (state.driver) wireDriver(); else wireAuth(); }
 }
 
 /* ---------- صفحة العميل ---------- */
@@ -917,6 +1034,7 @@ async function placeOrder() {
   state.busy = true; state.error = '';
   updateFee();
   const payload = {
+    customer_id: state.account && state.account.role === 'customer' ? state.account.id : null,
     customer_name: state.draft.name.trim(),
     customer_phone: state.draft.phone.trim(),
     address_text: state.draft.address.trim(),
@@ -1076,7 +1194,9 @@ function wireDriver() {
   const lo = $('#btn-logout');
   if (lo) lo.onclick = () => {
     state.driver = null;
-    try { localStorage.removeItem('tawseel.driver'); } catch (e) {}
+    state.account = null;
+    state.role = null;
+    try { localStorage.removeItem('tawseel.driver'); localStorage.removeItem('tawseel.account'); } catch (e) {}
     render();
   };
   const me = state.driver;
@@ -1150,11 +1270,24 @@ async function init() {
     state.locked = state.appMode === 'company' && !unlocked(state.appMode);
   }
   try {
-    const [orders, zones, settings, drivers] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers()]);
+    const [orders, zones, settings, drivers, customers] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers()]);
+    state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
     state.drivers = drivers || [];
     if (state.appMode === 'driver') state.driver = restoreDriver();
+    if (state.appMode === 'app') {
+      state.account = restoreAccount();
+      if (state.account) {
+        state.role = state.account.role;
+        if (state.account.role === 'driver') { state.driver = state.account; state.route = 'driver'; }
+        else {
+          state.route = 'customer';
+          if (!state.draft.name) state.draft.name = state.account.name || '';
+          if (!state.draft.phone) state.draft.phone = state.account.phone || '';
+        }
+      }
+    }
     applySettings(settings);
     state.signature = signatureOf(state.orders);
   } catch (e) {
