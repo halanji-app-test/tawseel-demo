@@ -257,6 +257,18 @@ const API = {
       body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null })
     }).then((r) => !!(r && r.length));
   },
+  patchCustomer(id, patch) {
+    return this.req('customers?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
+  patchMerchant(id, patch) {
+    return this.req('merchants?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
+  patchOrdersBy(field, id, patch) {
+    return this.req('orders?' + field + '=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
+  patchComplaintsByPhone(phone, patch) {
+    return this.req('complaints?customer_phone=eq.' + encodeURIComponent(phone), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
   patchDriver(id, patch) {
     return this.req('drivers?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
   },
@@ -321,6 +333,7 @@ const state = {
   storeGov: '',
   storeCoupon: null,
   editingProduct: null,
+  editProfile: false,
   guest: false,
   companies: [],
   complaints: [],
@@ -798,6 +811,84 @@ function merchantStoreOrdersHTML(me) {
   </div>`).join('')}`;
 }
 
+
+/* ============================================================
+   تعديل بياناتي (طيار / عميل / تاجر)
+   ============================================================ */
+function profileAccount() {
+  if (state.appMode === 'driver') return state.driver;
+  return state.account;
+}
+function profileBlock() {
+  const acc = profileAccount();
+  if (!acc) return '';
+  if (!state.editProfile) {
+    return `<button class="btn btn-soft btn-sm" id="btn-edit-profile">تعديل بياناتي</button>`;
+  }
+  return `<div class="card">
+    <h2>تعديل بياناتي</h2>
+    <p class="muted" style="margin-top:-4px">غيّر اسمك أو موبايلك، وتقدر تغيّر الباسورد كمان.</p>
+    <div class="field"><label>الاسم</label><input id="ep-name" value="${esc(acc.name || '')}" placeholder="اسمك"></div>
+    <div class="field"><label>الموبايل</label><input id="ep-phone" inputmode="tel" value="${esc(acc.phone || '')}" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>الباسورد الحالي</label><input id="ep-old" type="password" placeholder="مطلوب للتأكيد"></div>
+    <div class="field"><label>باسورد جديد (اختياري)</label><input id="ep-new" type="password" placeholder="اتركه فاضي لو مش هتغيّره"></div>
+    <div class="error" id="ep-err" style="display:none"></div>
+    <button class="btn btn-primary btn-block" id="btn-save-profile">حفظ</button>
+    <button class="btn btn-ghost btn-block" id="btn-cancel-profile" style="margin-top:8px">إلغاء</button>
+  </div>`;
+}
+function wireProfile() {
+  const open = document.getElementById('btn-edit-profile');
+  if (open) open.onclick = () => { state.editProfile = true; render(); };
+  const cancel = document.getElementById('btn-cancel-profile');
+  if (cancel) cancel.onclick = () => { state.editProfile = false; render(); };
+  const save = document.getElementById('btn-save-profile');
+  if (!save) return;
+  save.onclick = async () => {
+    const acc = profileAccount();
+    const errBox = document.getElementById('ep-err');
+    const fail = (m) => { if (errBox) { errBox.textContent = m; errBox.style.display = 'block'; } };
+    const name = ((document.getElementById('ep-name') || {}).value || '').trim();
+    const phone = ((document.getElementById('ep-phone') || {}).value || '').trim();
+    const oldPass = ((document.getElementById('ep-old') || {}).value || '');
+    const newPass = ((document.getElementById('ep-new') || {}).value || '');
+    if (!acc) return fail('مفيش حساب.');
+    if (name.length < 2) return fail('اكتب اسمك.');
+    if (!/^01[0-9]{9}$/.test(phone)) return fail('رقم الموبايل مش مظبوط.');
+    if (String(oldPass) !== String(acc.password || '123456')) return fail('الباسورد الحالي غلط.');
+    if (newPass && newPass.length < 6) return fail('الباسورد الجديد لازم 6 حروف أو أرقام على الأقل.');
+    save.disabled = true;
+    const patch = { name, phone };
+    if (newPass) patch.password = newPass;
+    try {
+      if (acc.role === 'driver') {
+        await API.patchDriver(acc.id, patch);
+        await API.patchOrdersBy('driver_id', acc.id, { driver_name: name }).catch(() => {});
+        if (state.driver && String(state.driver.id) === String(acc.id)) state.driver = Object.assign({}, state.driver, patch);
+        try { localStorage.setItem('tawseel.driver', JSON.stringify(Object.assign({}, acc, patch))); } catch (e) {}
+      } else if (acc.role === 'merchant') {
+        await API.patchMerchant(acc.id, patch);
+        await API.patchOrdersBy('merchant_id', acc.id, { shop_name: name, restaurant_name: name }).catch(() => {});
+        await API.patchComplaintsByPhone(acc.phone || '', { customer_name: name, customer_phone: phone }).catch(() => {});
+      } else {
+        await API.patchCustomer(acc.id, patch);
+        await API.patchOrdersBy('customer_id', acc.id, { customer_name: name, customer_phone: phone }).catch(() => {});
+        await API.patchComplaintsByPhone(acc.phone || '', { customer_name: name, customer_phone: phone }).catch(() => {});
+      }
+      state.account = Object.assign({}, state.account || acc, patch);
+      if (!state.account.id) state.account.id = acc.id;
+      if (!state.account.role) state.account.role = acc.role;
+      persistAccount(state.account);
+      state.editProfile = false;
+      state.orders = await API.listOrders().catch(() => state.orders);
+      render();
+    } catch (e) {
+      save.disabled = false;
+      fail('التعديل مروحش، جرّب تاني.');
+    }
+  };
+}
+
 function merchantHTML() {
   const me = state.account;
   if (!me || me.role !== 'merchant') return authHTML();
@@ -812,6 +903,7 @@ function merchantHTML() {
     <span class="muted">${esc(me.phone)}</span>
     <button class="btn btn-ghost btn-sm" id="btn-logout-m">تسجيل خروج</button>
   </div>
+  <div class="row" style="margin-bottom:10px">${profileBlock()}</div>
   <div class="card">
     <h2>شحنة جديدة</h2>
     <div class="field"><label>المحافظة</label>
@@ -852,6 +944,7 @@ function merchantHTML() {
 }
 
 function wireMerchant() {
+  wireProfile();
   const lo = document.getElementById('btn-logout-m');
   if (lo) lo.onclick = () => {
     state.account = null; state.role = null;
@@ -985,6 +1078,7 @@ function customerHTML() {
   if (state.view === 'track') return trackHTML();
   const c = cartCount();
   return `${appbar(state.account && state.account.role === 'customer' ? 'أهلاً ' + state.account.name : '')}
+  ${state.account && state.account.role === 'customer' ? `<div class="row" style="margin-bottom:10px">${profileBlock()}</div>` : ''}
   ${myOrdersHTML()}
   ${branchesHTML()}
   <div class="driver-chips" style="margin-bottom:12px">
@@ -1843,6 +1937,7 @@ function driverHTML() {
     <button class="btn btn-ghost btn-sm" id="btn-logout">تسجيل خروج</button>
     <button class="btn btn-ghost btn-sm" id="btn-sound-drv">${Sfx.muted ? '🔇' : '🔔'}</button>
   </div>
+  <div class="row" style="margin-bottom:10px">${profileBlock()}</div>
   <div class="card">
     <h2>محفظتي</h2>
     <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
@@ -2158,6 +2253,7 @@ function wire() {
     });
     document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; render(); }; });
     wireStore();
+    wireProfile();
     const openStores = document.getElementById('btn-open-stores');
     if (openStores) openStores.onclick = () => { state.view = 'stores'; render(); };
     const t = $('#btn-track');
@@ -2610,6 +2706,7 @@ function wireDash() {
 
 /* ---------- شاشة الطيار ---------- */
 function wireDriver() {
+  wireProfile();
   const sd = document.getElementById('btn-sound-drv');
   if (sd) sd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const lo = $('#btn-logout');
