@@ -1069,7 +1069,7 @@ function renderDriverPicker() {
     const busy = driverBusy(d);
     const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
     return { d, busy, dist };
-  }).sort((a, b) => (a.busy - b.busy) || ((a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist)));
+  }).sort((a, b) => ((a.dist == null ? 1 : 0) - (b.dist == null ? 1 : 0)) || (a.busy - b.busy) || ((a.dist == null ? 0 : a.dist) - (b.dist == null ? 0 : b.dist)));
   box.innerHTML = `<div class="card">
     <h2>اختار الطيار</h2>
     <p class="muted" style="margin-top:-4px">الأقرب الأول. الطيار المشغول مش هينفع تختاره.</p>
