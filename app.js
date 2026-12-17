@@ -3015,8 +3015,9 @@ async function autoAssignOnce() {
     if (!free.length) return false;
     let changed = false;
     for (const o of waiting) {
-      const d = free.shift();
-      if (!d) break;
+      const idx = free.findIndex((x) => String(x.name) !== String(o.rejected_by || ''));
+      if (idx < 0) break;
+      const d = free.splice(idx, 1)[0];
       if (await API.assignIfWaiting(o.id, d)) changed = true;
     }
     return changed;
