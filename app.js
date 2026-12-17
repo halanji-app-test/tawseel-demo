@@ -2298,7 +2298,7 @@ function driverHTML() {
       return `<div class="item"><span>تقييم العملاء</span><b>${base != null ? '⭐ ' + base : 'لسه مفيش تقييم'}</b></div>
       <div class="item"><span>خصم الرفض</span><b>${pen ? '− ' + (Math.round(pen * 10) / 10) : 'مفيش'}</b></div>
       <div class="item"><span>تقييمك النهائي</span><b>${eff != null ? '⭐ ' + eff : '—'}</b></div>
-      <div class="muted" style="font-size:12px;margin-top:6px">كل أوردر بترفضه بيتخصم منه نص نجمة.${myPen.length ? '' : ' ومفيش عليك أي خصم لحد دلوقتي.'}</div>
+      <div class="muted" style="font-size:12px;margin-top:6px">الخصومات دي من نظام الرفض القديم — مفيش رفض من الطيار في التطبيق دلوقتي.${myPen.length ? '' : ' ومفيش عليك أي خصم.'}</div>
       ${myPen.length ? myPen.map((p) => `<div class="muted" style="font-size:12px;margin-top:4px">• ${esc(p.reason || 'رفض أوردر')}${p.order_id ? ' — أوردر ' + ordNo(p.order_id) : ''} · ${dateText(p.created_at)}</div>`).join('') : ''}`;
     })()}
   </div>
