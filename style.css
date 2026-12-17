@@ -19,7 +19,7 @@ body{
   background:var(--bg); color:var(--ink);
   font-size:15px; line-height:1.6;
   -webkit-font-smoothing:antialiased;
-  padding-bottom:calc(78px + env(safe-area-inset-bottom));
+  padding-bottom:calc(96px + env(safe-area-inset-bottom));
 }
 #app{max-width:640px;margin:0 auto;padding:14px 14px 24px}
 h1,h2,h3{margin:0;font-weight:800}
@@ -108,8 +108,8 @@ input,textarea,select{font-family:inherit;font-size:15px;color:var(--ink)}
 .driver-chips button.on{background:var(--brand);border-color:var(--brand);color:#fff}
 
 /* التبويبات */
-.tabs{position:fixed;inset-inline:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:flex;z-index:40;padding-bottom:env(safe-area-inset-bottom)}
-.tabs button{flex:1;border:0;background:none;padding:9px 4px 10px;color:var(--muted);font-size:11px;font-weight:700;display:grid;justify-items:center;gap:2px}
+.tabs{position:fixed;inset-inline:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:flex;z-index:40;padding-bottom:max(env(safe-area-inset-bottom),8px)}
+.tabs button{flex:1;min-height:56px;border:0;background:none;padding:10px 4px 12px;color:var(--muted);font-size:11px;font-weight:700;display:grid;justify-items:center;gap:2px}
 .tabs button.on{color:var(--brand)}
 .tabs .ic{font-size:18px;line-height:1}
 
@@ -161,3 +161,20 @@ button[disabled]:active, .btn[disabled]:active { transform: none; filter: none; 
 }
 .req b { display: block; font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 2px; }
 textarea#f-request { min-height: 92px; }
+
+/* ===== حالة ضغط واضحة (بتتدار بالجافاسكريبت عشان تبان في الويب فيو) ===== */
+button, .btn, .place, a.btn { cursor: pointer; }
+.is-pressed, .tabs button.is-pressed, .driver-chips button.is-pressed, .place.is-pressed, .btn.is-pressed, a.btn.is-pressed {
+  background: #CFE9E4 !important;
+  color: #0B5A54 !important;
+  border-color: #9FD3CA !important;
+  transform: scale(.955) !important;
+  filter: brightness(.92) !important;
+  transition: none !important;
+}
+.btn-primary.is-pressed, .qty button.add.is-pressed {
+  background: #0A5A54 !important;
+  color: #FFFFFF !important;
+  border-color: #0A5A54 !important;
+}
+.tabs button.is-pressed .ic { transform: scale(.9); }
