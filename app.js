@@ -3069,8 +3069,23 @@ async function init() {
   } catch (e) {
     state.error = 'مش قادر أوصل لقاعدة البيانات. اتأكد من الإنترنت.';
   }
+  wireExternalLinks();
   render();
   setInterval(poll, 4000);
+}
+
+/* روابط الاتصال والخرايت: بتتفتح في نفس النافذة عشان تطبيق الأندرويد يمسكها ويفتح تطبيق التليفون */
+function openExternalLink(href) { window.location.href = href; }
+function wireExternalLinks() {
+  if (window.__extWired) return;
+  window.__extWired = true;
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (/^(tel:|sms:|mailto:|whatsapp:|geo:)/i.test(href)) { e.preventDefault(); openExternalLink(href); return; }
+    if (a.getAttribute('target') === '_blank') { e.preventDefault(); openExternalLink(href); }
+  }, true);
 }
 
 /* حالة ضغط بتبان بالعين باللمس: بتفضل ظاهرة ١٨٠ مللي بعد رفع الصباع */
