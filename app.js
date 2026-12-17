@@ -60,6 +60,7 @@ const STATUS = {
 const $ = (sel, root) => (root || document).querySelector(sel);
 const money = (n) => `${Number(n || 0).toFixed(0)} ${CONFIG.currency}`;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ordNo = (id) => '\u2066#' + String(id).padStart(3, '0') + '\u2069';
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
 function distanceM(a, b) {
@@ -361,7 +362,7 @@ function doneHTML() {
   return `${appbar('تم الأوردر')}
   <div class="card ok-box">
     <div class="muted">رقم الأوردر</div>
-    <div class="big">#${String(o.id).padStart(3, '0')}</div>
+    <div class="big">${ordNo(o.id)}</div>
     <p class="muted">استلمناه وهيظهر في لوحة التوزيع حالاً.</p>
     <button class="btn btn-primary btn-block" id="btn-track">تابع حالة الأوردر</button>
   </div>
@@ -381,7 +382,7 @@ function trackHTML() {
   if (!o) { state.view = 'home'; return customerHTML(); }
   return `${appbar('حالة الأوردر')}
   <div class="card">
-    <div class="row"><h2>أوردر #${String(o.id).padStart(3, '0')}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
+    <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
     ${stepsHTML(o.status)}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : 'لسه بيتم تعيين طيار.'}</p>
   </div>
@@ -414,7 +415,7 @@ function ordersPanel() {
     const items = (o.items || []).map((i) => `${esc(i.name)} × ${i.qty}`).join('، ');
     return `<div class="order">
       <div class="head">
-        <span class="num">#${String(o.id).padStart(3, '0')}</span>
+        <span class="num">${ordNo(o.id)}</span>
         <span class="chip ${s.cls}">${s.label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
@@ -521,7 +522,7 @@ function driverHTML() {
   ${mine.map((o) => `
     <div class="order">
       <div class="head">
-        <span class="num">#${String(o.id).padStart(3, '0')}</span>
+        <span class="num">${ordNo(o.id)}</span>
         <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
@@ -542,7 +543,7 @@ function driverHTML() {
       <div class="muted" style="margin-top:6px">إجمالي التحصيل: <b>${money(o.total)}</b></div>
     </div>`).join('')}
   ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
-    `<div class="item"><span>#${String(o.id).padStart(3, '0')} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
+    `<div class="item"><span>${ordNo(o.id)} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
   ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}`;
 }
 
