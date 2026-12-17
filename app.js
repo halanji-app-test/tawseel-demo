@@ -341,6 +341,7 @@ const state = {
   editProfile: false,
   geoStatus: 'pending',
   rejectFor: null,
+  rejectReason: '',
   drvMapSig: null,
   geoTimer: null,
   guest: false,
@@ -1752,7 +1753,7 @@ function ordersPanel() {
       ${o.status === 'canceled' ? `<div class="error">اتلغي — ${esc(o.cancel_reason || '')}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
       ${o.customer_picked ? `<div class="muted" style="font-size:12px">العميل اختار الطيار: <b>${esc(o.driver_name || '')}</b></div>` : ''}
-      ${(o.status === 'waiting' && o.rejected_by) ? `<div class="notice">مرفوض من ${esc(o.rejected_by)} — رجع الطابور ومستني طيار تاني.</div>` : ''}
+      ${(o.status === 'waiting' && o.rejected_by) ? `<div class="notice">مرفوض من ${esc(o.rejected_by)}${o.reject_reason ? ' — السبب: ' + esc(o.reject_reason) : ''} — رجع الطابور ومستني طيار تاني.</div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : `<ul><li>${items}</li></ul>`}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
@@ -2083,6 +2084,14 @@ function startGeoTimer() {
   }, 45000);
 }
 
+const REJECT_REASONS = ['الأوردر مش مستاهل / قيمته قليلة', 'المسافة بعيدة', 'مفيش بنزين', 'مش في منطقتي', 'عندي أوردر تاني', 'سبب تاني'];
+
+function rejectReasonText() {
+  const note = ((document.getElementById('rej-note') || {}).value || '').trim();
+  if (state.rejectReason === 'سبب تاني') return note ? ('سبب تاني: ' + note) : '';
+  return state.rejectReason || '';
+}
+
 function rejectBox(o) {
   const me = state.driver;
   const pool = state.drivers
@@ -2090,14 +2099,20 @@ function rejectBox(o) {
     .filter((d) => String(d.id) !== String(me.id))
     .filter((d) => !me.company_id || String(d.company_id) === String(me.company_id))
     .filter((d) => !driverBusy(d));
+  const chosen = state.rejectReason || '';
   return `<div class="card" style="margin-top:8px">
-    <h2>مش هقدر استلم — ابعته لمين؟</h2>
-    <p class="muted" style="margin-top:-4px">الأوردر هيتشال منك على طول، ومش هيفضل معلّق عليك.</p>
-    ${pool.length ? pool.map((d) => `<div class="item">
+    <h2>مش هقدر استلم — السبب إيه؟</h2>
+    <p class="muted" style="margin-top:-4px">اختار السبب الأول، وبعدها ابعته لطيار تاني أو رجّعه للشركة.</p>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+      ${REJECT_REASONS.map((r) => `<button class="btn btn-sm ${chosen === r ? 'btn-soft' : 'btn-ghost'}" data-rej-reason="${esc(r)}">${esc(r)}</button>`).join('')}
+    </div>
+    ${chosen === 'سبب تاني' ? `<div class="field"><label>اكتب السبب</label><input id="rej-note" value="${esc(state.rejectNote || '')}" placeholder="اكتب سبب الرفض"></div>` : ''}
+    ${!chosen ? '<div class="muted" style="font-size:12px;margin-bottom:8px">لازم تختار سبب قبل ما الأوردر يتحول.</div>' : ''}
+    ${chosen ? (pool.length ? pool.map((d) => `<div class="item">
       <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)}${d.loc_at ? ' · آخر موقع ' + relTime(d.loc_at) : ''}</div></span>
       <button class="btn btn-soft btn-sm" data-drv-send="${o.id}:${d.id}">ابعته لـ ${esc(d.name)}</button>
-    </div>`).join('') : '<div class="muted">مفيش طيارين فاضيين من شركتك دلوقتي.</div>'}
-    <button class="btn btn-ghost btn-block" data-drv-queue="${o.id}" style="margin-top:8px">رجّعه لطابور الشركة</button>
+    </div>`).join('') : '<div class="muted">مفيش طيارين فاضيين من شركتك دلوقتي.</div>') : ''}
+    ${chosen ? `<button class="btn btn-ghost btn-block" data-drv-queue="${o.id}" style="margin-top:8px">رجّعه لطابور الشركة</button>` : ''}
     <button class="btn btn-ghost btn-block" data-drv-keep="${o.id}" style="margin-top:6px">خلاص، هاخده أنا</button>
   </div>`;
 }
@@ -2965,10 +2980,13 @@ function wireDriver() {
   startGeoTimer();
   if (!state.geoAsked) { state.geoAsked = true; locateDriver(true); }
   document.querySelectorAll('[data-drv-reject]').forEach((b) => {
-    b.onclick = () => { state.rejectFor = b.dataset.drvReject; render(); };
+    b.onclick = () => { state.rejectFor = b.dataset.drvReject; state.rejectReason = ''; state.rejectNote = ''; render(); };
+  });
+  document.querySelectorAll('[data-rej-reason]').forEach((b) => {
+    b.onclick = () => { state.rejectReason = b.dataset.rejReason; render(); };
   });
   document.querySelectorAll('[data-drv-keep]').forEach((b) => {
-    b.onclick = () => { state.rejectFor = null; render(); };
+    b.onclick = () => { state.rejectFor = null; state.rejectReason = ''; render(); };
   });
   document.querySelectorAll('[data-drv-send]').forEach((b) => {
     b.onclick = async () => {
@@ -2977,9 +2995,11 @@ function wireDriver() {
       const d = state.drivers.find((x) => String(x.id) === String(did));
       if (!d) return;
       b.disabled = true;
+      const why = rejectReasonText();
+      if (!why) { b.disabled = false; state.error = 'اختار سبب الرفض الأول.'; render(); return; }
       try {
-        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(oid), points: 0.5, reason: 'رفض أوردر وحوّله لطيار تاني' }).catch(() => {});
-        await API.patchOrder(oid, { driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString() });
+        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(oid), points: 0.5, reason: 'رفض أوردر — ' + why }).catch(() => {});
+        await API.patchOrder(oid, { driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), reject_reason: why });
         state.rejectFor = null;
         await refreshNow();
       } catch (e) { b.disabled = false; }
@@ -2988,9 +3008,11 @@ function wireDriver() {
   document.querySelectorAll('[data-drv-queue]').forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
+      const whyQ = rejectReasonText();
+      if (!whyQ) { b.disabled = false; state.error = 'اختار سبب الرفض الأول.'; render(); return; }
       try {
-        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(b.dataset.drvQueue), points: 0.5, reason: 'رفض أوردر ورجّعه للطابور' }).catch(() => {});
-        await API.patchOrder(b.dataset.drvQueue, { driver_id: null, driver_name: null, status: 'waiting', assigned_at: null, company_id: null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), canceled_at: null, cancel_reason: null });
+        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(b.dataset.drvQueue), points: 0.5, reason: 'رفض أوردر — ' + whyQ }).catch(() => {});
+        await API.patchOrder(b.dataset.drvQueue, { driver_id: null, driver_name: null, status: 'waiting', assigned_at: null, company_id: null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), reject_reason: whyQ, canceled_at: null, cancel_reason: null });
         state.rejectFor = null;
         await refreshNow();
       } catch (e) { b.disabled = false; }
