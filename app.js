@@ -376,6 +376,7 @@ function render() {
   if (state.locked) { app.innerHTML = lockHTML(); wireLock(); return; }
   if (state.route === 'customer') app.innerHTML = customerHTML();
   else if (state.route === 'dash') app.innerHTML = dashHTML();
+  else if (state.route === 'merchant') app.innerHTML = merchantHTML();
   else app.innerHTML = driverHTML();
   wire();
 }
