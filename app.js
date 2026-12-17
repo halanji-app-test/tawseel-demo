@@ -912,7 +912,7 @@ function wireMerchant() {
       };
     });
     document.querySelectorAll('[data-store-accept]').forEach((x) => {
-      x.onclick = async () => { x.disabled = true; try { await API.patchOrder(x.dataset.storeAccept, { store_status: 'accepted', status: 'waiting' }); await refreshNow(); } catch (e) { x.disabled = false; } };
+      x.onclick = async () => { x.disabled = true; try { await API.patchOrder(x.dataset.storeAccept, { store_status: 'accepted' }); await refreshNow(); } catch (e) { x.disabled = false; } };
     });
     document.querySelectorAll('[data-store-reject]').forEach((x) => {
       x.onclick = async () => {
@@ -1552,7 +1552,7 @@ function ordersPanel() {
         <span class="muted">توصيل ${money(o.delivery_fee)}${o.zone_name ? ' — ' + esc(o.zone_name) : ''}${o.request_text ? ' · قيمة الطلب تتأكد من الشركة' : ' · إجمالي <b class="total">' + money(o.total) + '</b>'}</span>
         <button class="btn btn-soft btn-sm" data-map="${o.id}">الخريطة</button>
       </div>
-      ${state.openMap && state.openMap[o.id] ? `<div class="map" id="dash-map-${o.id}" style="margin-top:10px"></div>` : ''}
+      ${state.openMap && state.openMap[o.id] ? (o.pickup_lat != null && o.drop_lat != null ? `<div class="map" id="dash-map-${o.id}" style="margin-top:10px"></div>` : '<div class="muted" style="font-size:12px;margin-top:8px">الخريطة مش متاحة للأوردر ده (العنوان مكتوب بس).</div>') : ''}
       <div class="row" style="margin-top:10px">
         ${o.status === 'new' || !o.driver_id
           ? (state.drivers.length
@@ -1874,7 +1874,7 @@ function driverHTML() {
         <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
       </div>
       <div class="muted" style="font-size:12px">متوقع: ${etaClock(o)} · ${esc(payText(o))}</div>
-      <div class="map" id="drv-map-${o.id}"></div>
+      ${o.pickup_lat != null && o.drop_lat != null ? `<div class="map" id="drv-map-${o.id}"></div>` : '<div class="muted" style="font-size:12px">الخريطة مش متاحة للأوردر ده (العنوان مكتوب بس).</div>'}
       <div class="map-tools">
         <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${dirsUrl(o)}">افتح الاتجاهات</a>
         ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">كلم الدعم</a>` : ''}
@@ -2509,7 +2509,7 @@ function wireDash() {
     if (!state.openMap[id]) return;
     const o = state.orders.find((x) => String(x.id) === String(id));
     const node = $('#dash-map-' + id);
-    if (!o || !node) return;
+    if (!o || !node || o.pickup_lat == null || o.drop_lat == null) return;
     const map = mountMap(node, [o.pickup_lat, o.pickup_lng], 13);
     L.marker([o.pickup_lat, o.pickup_lng], { icon: pin('#D97706') }).addTo(map).bindPopup('الاستلام: ' + o.restaurant_name);
     L.marker([o.drop_lat, o.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('التسليم: ' + o.customer_name);
@@ -2659,7 +2659,7 @@ function wireDriver() {
   }
   state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
-    if (!node) return;
+    if (!node || o.pickup_lat == null || o.drop_lat == null) return;
     const map = mountMap(node, [o.pickup_lat, o.pickup_lng], 13);
     L.marker([o.pickup_lat, o.pickup_lng], { icon: pin('#D97706') }).addTo(map).bindPopup('الاستلام: ' + o.restaurant_name);
     L.marker([o.drop_lat, o.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('التسليم: ' + o.customer_name);
