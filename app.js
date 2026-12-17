@@ -553,7 +553,7 @@ function trackHTML() {
    ============================================================ */
 function dashHTML() {
   return `${appbar('لوحة التوزيع')}
-  <div class="driver-chips" style="margin-bottom:14px">
+  <div class="driver-chips dash-tabs" style="margin-bottom:14px">
     <button data-dashtab="orders" class="${state.dashTab === 'orders' ? 'on' : ''}">الأوردرات</button>
     <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
