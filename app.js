@@ -13,6 +13,7 @@ const CONFIG = {
   etaMax: 45,
   paymentLabel: 'كاش عند الاستلام',
   pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
+  accessCode: '1234',
   supabaseUrl: 'https://lmvlqcjroikdkaxoqcjq.supabase.co',
   supabaseKey: 'sb_publishable_fLKf617gj-wLfsr1LOImWw_0-Oo0fe5',
   drivers: [
@@ -57,6 +58,23 @@ const STATUS = {
   picked:    { label: 'في الطريق', cls: 'picked' },
   delivered: { label: 'اتسلّم',    cls: 'delivered' }
 };
+
+/* وضع التطبيق: اللينك يقدر يفتح على شاشة واحدة (?app=customer|driver|company) */
+const APP_MODES = ['customer', 'driver', 'company'];
+const APP_MODE = (() => {
+  try {
+    const p = new URLSearchParams(location.search).get('app');
+    return APP_MODES.indexOf(p) >= 0 ? p : null;
+  } catch (e) { return null; }
+})();
+const MODE_ROUTE = { customer: 'customer', driver: 'driver', company: 'dash' };
+const MODE_TITLE = { customer: 'توصيل العميل', driver: 'توصيل الطيار', company: 'توصيل الشركة' };
+function unlocked(mode) {
+  try { return sessionStorage.getItem('tawseel.unlock.' + mode) === '1'; } catch (e) { return false; }
+}
+function lock(mode) {
+  try { sessionStorage.setItem('tawseel.unlock.' + mode, '1'); } catch (e) {}
+}
 
 /* ============================================================
    أدوات مساعدة
@@ -156,6 +174,8 @@ const state = {
   route: 'customer',
   view: 'home',                 // home | place | checkout | done | track
   mode: 'custom',               // custom (طلب حر) | menu (أصناف جاهزة)
+  appMode: APP_MODE,
+  locked: false,
   restaurantId: null,
   cart: {},
   draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' },
@@ -217,6 +237,8 @@ function go(route, opts) {
 
 function renderTabs() {
   const nav = $('#tabs');
+  if (state.appMode) { nav.style.display = 'none'; nav.innerHTML = ''; return; }
+  nav.style.display = '';
   nav.innerHTML = ROUTES.map((r) =>
     `<button data-route="${r.id}" class="${state.route === r.id ? 'on' : ''}"><span class="ic">${r.icon}</span>${r.label}</button>`
   ).join('');
@@ -225,14 +247,44 @@ function renderTabs() {
 
 function render() {
   clearMaps();
-  document.title = CONFIG.appName;
+  document.title = state.appMode ? MODE_TITLE[state.appMode] : CONFIG.appName;
   document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
   renderTabs();
   const app = $('#app');
+  if (state.locked) { app.innerHTML = lockHTML(); wireLock(); return; }
   if (state.route === 'customer') app.innerHTML = customerHTML();
   else if (state.route === 'dash') app.innerHTML = dashHTML();
   else app.innerHTML = driverHTML();
   wire();
+}
+
+/* ============================================================
+   شاشة الدخول بالكود (الطيار والشركة)
+   ============================================================ */
+function lockHTML() {
+  const title = MODE_TITLE[state.appMode] || CONFIG.appName;
+  return `${appbar(title)}
+  <div class="card">
+    <h2>دخول ${esc(title)}</h2>
+    <p class="muted" style="margin-top:-4px">الشاشة دي محتاجة كود دخول.</p>
+    <div class="field"><label>الكود</label>
+      <input id="f-code" inputmode="numeric" autocomplete="off" placeholder="اكتب الكود">
+    </div>
+    <div class="error" id="code-err" style="display:none">الكود غلط، جرّب تاني.</div>
+    <button class="btn btn-primary btn-block" id="btn-unlock">دخول</button>
+  </div>
+  <div class="footer-note">نسخة تجريبية — الكود بيتم التأكد منه على الجهاز.</div>`;
+}
+
+function wireLock() {
+  const btn = $('#btn-unlock'), inp = $('#f-code'), err = $('#code-err');
+  const tryUnlock = () => {
+    const v = (inp.value || '').trim();
+    if (v === CONFIG.accessCode) { lock(state.appMode); state.locked = false; state.error = ''; render(); }
+    else { err.style.display = 'block'; inp.value = ''; inp.focus(); }
+  };
+  if (btn) btn.onclick = tryUnlock;
+  if (inp) inp.onkeydown = (e) => { if (e.key === 'Enter') tryUnlock(); };
 }
 
 /* ============================================================
@@ -992,6 +1044,10 @@ function applySettings(rows) {
 }
 
 async function init() {
+  if (state.appMode) {
+    state.route = MODE_ROUTE[state.appMode];
+    state.locked = state.appMode !== 'customer' && !unlocked(state.appMode);
+  }
   try {
     const [orders, zones, settings] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*')]);
     state.orders = orders || [];
