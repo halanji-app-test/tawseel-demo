@@ -570,7 +570,7 @@ function trackHTML() {
   <div class="card">
     <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
     ${stepsHTML(o.status)}
-    ${state.assignedNotice ? `<div class="notice ok">تم تعيين طيار: <b>${esc(state.assignedNotice)}</b> — في السكة عليك.</div>` : ''}
+    ${(o.driver_name && (o.status === 'assigned' || o.status === 'picked')) ? `<div class="notice ok">تم تعيين طيار: <b>${esc(o.driver_name)}</b> — في السكة عليك.</div>` : ''}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
   </div>
   ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
