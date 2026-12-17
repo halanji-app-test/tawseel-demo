@@ -15,6 +15,7 @@ const CONFIG = {
   pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
   accessCode: '1234',
   avgSpeedKmh: 25,          // سرعة متوسطة لتقدير وقت الوصول
+  storeCommissionPct: 10,
   coupons: { 'TAWSEEL10': 10, 'WELCOME15': 15 },   // كوبونات تجريبية (نسبة خصم %)
   branch: {
     name: 'فرع بورسعيد',
@@ -212,6 +213,13 @@ const API = {
   patchCompany(id, patch) {
     return this.req('companies?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
   },
+  listProducts() { return this.req('products?select=*&order=id.asc'); },
+  createProduct(p) { return this.req('products', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(p) }).then((r) => r && r[0]); },
+  patchProduct(id, patch) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) }); },
+  deleteProduct(id) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }); },
+  listCategories() { return this.req('categories?select=*&order=sort.asc,id.asc'); },
+  createCategory(c) { return this.req('categories', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]); },
+  deleteCategory(id) { return this.req('categories?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }); },
   listMerchants() {
     return this.req('merchants?select=id,name,phone&order=id.asc');
   },
@@ -306,6 +314,14 @@ const state = {
   role: null,            // customer | driver
   customers: [],
   merchants: [],
+  products: [],
+  categories: [],
+  storeMerchantId: null,
+  storeCart: {},
+  storeGov: '',
+  storeCoupon: null,
+  editingProduct: null,
+  guest: false,
   companies: [],
   complaints: [],
   ratings: [],
@@ -391,7 +407,7 @@ function render() {
   renderTabs();
   const app = $('#app');
   if (state.appMode === 'app' && state.account && state.account.role === 'merchant') state.route = 'merchant';
-  if (state.appMode === 'app' && !state.account) {
+  if (state.appMode === 'app' && !state.account && !state.guest) {
     if (state.role) { app.innerHTML = authHTML(); wireAuth(); }
     else { app.innerHTML = roleHTML(); wireRole(); }
     return;
@@ -504,6 +520,280 @@ function appbar(sub) {
   </div>`;
 }
 
+
+/* ============================================================
+   المتجر — كل تاجر ليه صفحته وأصنافه
+   ============================================================ */
+function merchantById(id) { return state.merchants.find((m) => String(m.id) === String(id)) || null; }
+function productsOf(mid) { return state.products.filter((p) => String(p.merchant_id) === String(mid)); }
+function categoriesOf(mid) { return state.categories.filter((c) => String(c.merchant_id) === String(mid)); }
+function storeCartLines() {
+  return Object.keys(state.storeCart).map((k) => {
+    const p = state.products.find((x) => String(x.id) === String(k));
+    const qty = state.storeCart[k];
+    return p && qty > 0 ? { p, qty, line: num(p.price) * qty } : null;
+  }).filter(Boolean);
+}
+function storeTotal() { return storeCartLines().reduce((a, l) => a + l.line, 0); }
+function storeCount() { return storeCartLines().reduce((a, l) => a + l.qty, 0); }
+function storeSummary() { return storeCartLines().map((l) => l.qty + ' × ' + l.p.name).join('، '); }
+function storeLink(mid) { return location.origin + location.pathname + '?store=' + mid; }
+
+function productCard(p, mode) {
+  const qty = num(state.storeCart[String(p.id)]);
+  const img = p.image_url ? `<img src="${esc(p.image_url)}" alt="" style="width:100%;height:120px;object-fit:cover;border-radius:12px" onerror="this.style.display='none'">` : '';
+  return `<div class="order">
+    ${img}
+    <div class="head"><span class="num">${esc(p.name)}</span><b>${money(num(p.price))}</b></div>
+    ${p.description ? `<div class="muted" style="font-size:13px">${esc(p.description)}</div>` : ''}
+    ${p.available === false ? '<div class="notice">مش متاح دلوقتي</div>' : ''}
+    ${mode === 'shop' ? (p.available === false ? '' : (qty ? `<div class="row" style="gap:8px;align-items:center;margin-top:8px">
+      <button class="btn btn-soft btn-sm" data-qty-minus="${p.id}">−</button>
+      <b>${qty}</b>
+      <button class="btn btn-soft btn-sm" data-qty-plus="${p.id}">+</button>
+    </div>` : `<button class="btn btn-primary btn-sm" style="margin-top:8px" data-qty-plus="${p.id}">أضف للسلة</button>`)) : ''}
+  </div>`;
+}
+
+function storesHTML() {
+  const list = state.merchants.filter((m) => productsOf(m.id).length);
+  return `${appbar('متاجر التجار')}
+  <div class="card"><h2>متاجر على توصيل</h2>
+    <p class="muted" style="margin-top:-4px">اختار متجر وشوف أصنافه وأسعاره.</p></div>
+  ${list.length ? list.map((m) => `<button class="place" data-store="${m.id}">
+      <span class="icon">🏪</span>
+      <span style="flex:1"><b>${esc(m.name)}</b><small>${productsOf(m.id).length} صنف · ${esc(m.phone || '')}</small></span>
+      <span class="muted">›</span>
+    </button>`).join('') : '<div class="card empty">مفيش متاجر فتحت لسه.</div>'}
+  ${supportNote()}`;
+}
+
+function storeHTML() {
+  const m = merchantById(state.storeMerchantId);
+  if (!m) return `${appbar('المتجر')}<div class="card empty">المتجر مش موجود.</div>`;
+  const cats = categoriesOf(m.id);
+  const prods = productsOf(m.id);
+  const grouped = cats.map((c) => ({ c, items: prods.filter((p) => String(p.category_id) === String(c.id)) }))
+    .concat([{ c: null, items: prods.filter((p) => !p.category_id || !cats.some((c) => String(c.id) === String(p.category_id))) }]);
+  return `${appbar(m.name)}
+  <div class="card">
+    <h2>${esc(m.name)}</h2>
+    <p class="muted" style="margin-top:-4px">${esc(m.phone || '')} · الدفع ${esc(CONFIG.paymentLabel)} · التوصيل ${etaRange()}</p>
+    ${state.account ? '' : '<div class="muted" style="font-size:12px">بتتفرج كزائر — اكتب اسمك ورقمك عند الطلب وخلاص.</div>'}
+  </div>
+  ${prods.length ? grouped.filter((g) => g.items.length).map((g) => `<div class="card"><h2>${g.c ? esc(g.c.name) : 'أصناف تانية'}</h2></div>${g.items.map((p) => productCard(p, 'shop')).join('')}`).join('') : '<div class="card empty">المتجر لسه مفيش فيه أصناف.</div>'}
+  ${storeCount() ? `<div class="card" style="position:sticky;bottom:10px">
+    <div class="item"><span>${storeCount()} صنف في السلة</span><b>${money(storeTotal())}</b></div>
+    <button class="btn btn-primary btn-block" id="btn-store-checkout">كمّل الطلب</button>
+  </div>` : ''}
+  <div class="footer-note">لينك المتجر: ${esc(storeLink(m.id))}</div>`;
+}
+
+function storeCheckoutHTML() {
+  const m = merchantById(state.storeMerchantId);
+  if (!m || !storeCount()) return `${appbar('الطلب')}<div class="card empty">السلة فاضية.</div>`;
+  const items = storeTotal();
+  const gov = state.storeGov || '';
+  const fee = gov ? num(CONFIG.govPrices[gov]) : null;
+  const discount = state.storeCoupon ? Math.round(((items + (fee || 0)) * state.storeCoupon.pct) / 100) : 0;
+  const total = items + (fee || 0) - discount;
+  return `${appbar('تأكيد الطلب')}
+  <div class="card">
+    <h2>${esc(m.name)}</h2>
+    ${storeCartLines().map((l) => `<div class="item"><span>${l.qty} × ${esc(l.p.name)}</span><b>${money(l.line)}</b></div>`).join('')}
+    <div class="item"><span>إجمالي الأصناف</span><b>${money(items)}</b></div>
+  </div>
+  <div class="card">
+    <h2>التوصيل والدفع</h2>
+    <div class="field"><label>المحافظة</label>
+      <select id="s-gov"><option value="">اختار المحافظة</option>${Object.keys(CONFIG.govPrices).sort().map((g) => `<option value="${esc(g)}" ${g === gov ? 'selected' : ''}>${esc(g)} — ${CONFIG.govPrices[g]} ${CONFIG.currency}</option>`).join('')}</select>
+    </div>
+    <div class="field"><label>كود الخصم (اختياري)</label>
+      <input id="s-coupon" value="${esc(state.storeCoupon ? state.storeCoupon.code : '')}" placeholder="مثال: TAWSEEL10">
+    </div>
+    <div class="field"><label>اسمك</label><input id="s-name" value="${esc(state.draft.name || (state.account ? state.account.name : ''))}" placeholder="اسمك"></div>
+    <div class="field"><label>موبايلك</label><input id="s-phone" inputmode="tel" value="${esc(state.draft.phone || (state.account ? state.account.phone : ''))}" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>العنوان بالتفصيل</label><input id="s-address" value="${esc(state.draft.address || '')}" placeholder="الشارع، العمارة، الدور، علامة مميزة"></div>
+    <div class="item"><span>التوصيل</span><b>${fee == null ? 'اختار المحافظة' : money(fee)}</b></div>
+    ${discount ? `<div class="item"><span>خصم ${esc(state.storeCoupon.code)}</span><b>− ${money(discount)}</b></div>` : ''}
+    <div class="item"><span><b>الإجمالي</b></span><b>${money(total)}</b></div>
+    <div class="muted" style="font-size:12px">الدفع ${esc(CONFIG.paymentLabel)}.</div>
+    <div class="error" id="s-err" style="display:none">${esc(state.error || '')}</div>
+    <button class="btn btn-primary btn-block" id="btn-store-order" style="margin-top:10px" ${state.busy ? 'disabled' : ''}>${state.busy ? 'جاري الإرسال…' : 'أكد الطلب'}</button>
+  </div>`;
+}
+
+async function placeStoreOrder() {
+  if (state.busy) return;
+  const m = merchantById(state.storeMerchantId);
+  const errBox = document.getElementById('s-err');
+  const fail = (msg) => { state.error = msg; if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; } };
+  const name = ((document.getElementById('s-name') || {}).value || '').trim();
+  const phone = ((document.getElementById('s-phone') || {}).value || '').trim();
+  const address = ((document.getElementById('s-address') || {}).value || '').trim();
+  const gov = (document.getElementById('s-gov') || {}).value || '';
+  const code = (((document.getElementById('s-coupon') || {}).value || '').trim()).toUpperCase();
+  if (!m || !storeCount()) return fail('السلة فاضية.');
+  if (!gov) return fail('اختار المحافظة.');
+  if (name.length < 2) return fail('اكتب اسمك.');
+  if (!/^01[0-9]{9}$/.test(phone)) return fail('رقم الموبايل مش مظبوط.');
+  if (address.length < 5) return fail('اكتب العنوان بالتفصيل.');
+  const coupon = code && CONFIG.coupons[code] ? { code, pct: CONFIG.coupons[code] } : null;
+  state.storeCoupon = coupon;
+  if (code && !coupon) return fail('كود الخصم مش صحيح.');
+  const items = storeTotal();
+  const fee = num(CONFIG.govPrices[gov]);
+  const discount = coupon ? Math.round(((items + fee) * coupon.pct) / 100) : 0;
+  state.busy = true; state.error = '';
+  const payload = {
+    customer_id: state.account && state.account.role === 'customer' ? state.account.id : null,
+    customer_name: name,
+    customer_phone: phone,
+    address_text: address,
+    restaurant_id: 'store-' + m.id,
+    restaurant_name: m.name,
+    items: storeCartLines().map((l) => ({ name: l.p.name, qty: l.qty, price: num(l.p.price) })),
+    items_total: items,
+    delivery_fee: fee,
+    zone_name: gov,
+    gov_name: gov,
+    coupon_code: coupon ? coupon.code : null,
+    discount,
+    total: items + fee - discount,
+    request_text: storeSummary(),
+    shop_name: m.name,
+    merchant_id: m.id,
+    order_type: 'store',
+    store_status: 'pending',
+    payment_method: 'cod',
+    eta_min: CONFIG.etaMin,
+    eta_max: CONFIG.etaMax,
+    status: 'waiting'
+  };
+  try {
+    const created = await API.createOrder(payload);
+    state.placedOrder = created;
+    state.busy = false;
+    state.storeCart = {};
+    state.storeCoupon = null;
+    state.storeGov = '';
+    state.view = 'done';
+    state.orders = await API.listOrders();
+    state.signature = signatureOf(state.orders);
+    render();
+  } catch (e) {
+    state.busy = false;
+    fail('الطلب مروحش. جرّب تاني.');
+    render();
+  }
+}
+
+function wireStore() {
+  document.querySelectorAll('[data-store]').forEach((b) => {
+    b.onclick = () => { state.storeMerchantId = b.dataset.store; state.view = 'store'; state.error = ''; render(); };
+  });
+  document.querySelectorAll('[data-qty-plus]').forEach((b) => {
+    b.onclick = () => { const k = String(b.dataset.qtyPlus); state.storeCart[k] = num(state.storeCart[k]) + 1; render(); };
+  });
+  document.querySelectorAll('[data-qty-minus]').forEach((b) => {
+    b.onclick = () => { const k = String(b.dataset.qtyMinus); state.storeCart[k] = num(state.storeCart[k]) - 1; if (state.storeCart[k] <= 0) delete state.storeCart[k]; render(); };
+  });
+  const co = document.getElementById('btn-store-checkout');
+  if (co) co.onclick = () => { state.view = 'storeCheckout'; state.error = ''; render(); };
+  const g = document.getElementById('s-gov');
+  if (g) g.onchange = () => { state.storeGov = g.value; render(); };
+  const od = document.getElementById('btn-store-order');
+  if (od) od.onclick = placeStoreOrder;
+  const back = document.getElementById('btn-store-back');
+  if (back) back.onclick = () => { state.view = 'store'; render(); };
+}
+
+
+function merchantsPanel() {
+  const list = state.merchants;
+  if (!list.length) return `<div class="card empty">مفيش تجار مسجلين لسه.</div>`;
+  const pct = CONFIG.storeCommissionPct || 10;
+  return list.map((m) => {
+    const prods = productsOf(m.id);
+    const ords = state.orders.filter((o) => String(o.merchant_id) === String(m.id));
+    const done = ords.filter((o) => o.status === 'delivered');
+    const sales = done.reduce((a, o) => a + (num(o.items_total) || 0), 0);
+    const commission = Math.round((sales * pct) / 100);
+    const pending = ords.filter((o) => o.store_status === 'pending' && o.status !== 'canceled');
+    return `<div class="order">
+      <div class="head"><span class="num">${esc(m.name)}</span><span class="chip new">${prods.length} صنف</span></div>
+      <div class="muted" style="font-size:12px">${esc(m.phone || '')}</div>
+      <div class="item"><span>أوردرات المتجر</span><b>${ords.length}</b></div>
+      <div class="item"><span>اتسلّم</span><b>${done.length}</b></div>
+      <div class="item"><span>إجمالي المبيعات</span><b>${money(sales)}</b></div>
+      <div class="item"><span>عمولة التطبيق (${pct}%)</span><b>${money(commission)}</b></div>
+      ${pending.length ? `<div class="notice">${pending.length} أوردر مستني موافقة التاجر</div>` : ''}
+      <div class="muted" style="font-size:12px;margin-top:6px">${prods.slice(0, 6).map((p) => esc(p.name) + ' — ' + money(num(p.price))).join(' · ') || 'مفيش أصناف'}</div>
+    </div>`;
+  }).join('');
+}
+
+function merchantProductsHTML(me) {
+  const cats = categoriesOf(me.id);
+  const prods = productsOf(me.id);
+  const ed = state.editingProduct ? prods.find((p) => String(p.id) === String(state.editingProduct)) : null;
+  return `<div class="card">
+    <h2>أصنافي</h2>
+    <p class="muted" style="margin-top:-4px">ضيف صنف باسمه وسعره وصورته، وحدد متاح ولا لأ.</p>
+    <div class="field"><label>اسم القسم</label>
+      <div class="row" style="gap:8px"><input id="mp-cat" placeholder="مثال: مستلزمات كهرباء" style="flex:1"><button class="btn btn-soft btn-sm" id="btn-mp-cat">إضافة قسم</button></div>
+    </div>
+    ${cats.length ? `<div class="muted" style="font-size:12px;margin-bottom:8px">أقسامك: ${cats.map((c) => `${esc(c.name)} <button class="btn btn-ghost btn-sm" data-cat-del="${c.id}" style="padding:0 6px">×</button>`).join(' · ')}</div>` : ''}
+    <div class="field"><label>${ed ? 'تعديل: ' + esc(ed.name) : 'صنف جديد'}</label>
+      <input id="mp-name" value="${ed ? esc(ed.name) : ''}" placeholder="اسم الصنف">
+    </div>
+    <div class="field"><label>القسم</label>
+      <select id="mp-cat-id"><option value="">بدون قسم</option>${cats.map((c) => `<option value="${c.id}" ${ed && String(ed.category_id) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    </div>
+    <div class="field"><label>السعر (${CONFIG.currency})</label><input id="mp-price" inputmode="decimal" value="${ed ? num(ed.price) : ''}" placeholder="0"></div>
+    <div class="field"><label>الوصف / المواصفات</label><textarea id="mp-desc" placeholder="مثال: لمبة ليد ١٢ وات، ضمان سنة">${ed ? esc(ed.description || '') : ''}</textarea></div>
+    <div class="field"><label>لينك الصورة (اختياري)</label><input id="mp-img" value="${ed ? esc(ed.image_url || '') : ''}" placeholder="https://..."></div>
+    <div class="field"><label>متاح للبيع</label>
+      <select id="mp-avail"><option value="1" ${!ed || ed.available !== false ? 'selected' : ''}>متاح</option><option value="0" ${ed && ed.available === false ? 'selected' : ''}>مش متاح</option></select>
+    </div>
+    <div class="error" id="mp-err" style="display:none"></div>
+    <button class="btn btn-primary btn-block" id="btn-mp-save">${ed ? 'حفظ التعديل' : 'إضافة الصنف'}</button>
+    ${ed ? '<button class="btn btn-ghost btn-block" id="btn-mp-cancel" style="margin-top:8px">إلغاء التعديل</button>' : ''}
+  </div>
+  ${prods.length ? prods.map((p) => `<div class="order">
+    <div class="head"><span class="num">${esc(p.name)}</span><b>${money(num(p.price))}</b></div>
+    ${p.description ? `<div class="muted" style="font-size:12px">${esc(p.description)}</div>` : ''}
+    <div class="muted" style="font-size:12px">${p.available === false ? 'مش متاح' : 'متاح'}${p.category_id && cats.find((c) => String(c.id) === String(p.category_id)) ? ' · ' + esc(cats.find((c) => String(c.id) === String(p.category_id)).name) : ''}</div>
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <button class="btn btn-soft btn-sm" data-p-edit="${p.id}">تعديل</button>
+      <button class="btn btn-soft btn-sm" data-p-avail="${p.id}">${p.available === false ? 'خلّيه متاح' : 'وقفه'}</button>
+      <button class="btn btn-ghost btn-sm" data-p-del="${p.id}">حذف</button>
+    </div>
+  </div>`).join('') : '<div class="card empty">مفيش أصناف لسه.</div>'}
+  <div class="card"><h2>لينك متجرك</h2>
+    <p class="muted" style="margin-top:-4px">ابعته لأي حد على واتساب، يفتحه ويطلب من غير ما يعمل حساب.</p>
+    <div class="muted" style="font-size:12px;word-break:break-all">${esc(storeLink(me.id))}</div>
+  </div>`;
+}
+
+function merchantStoreOrdersHTML(me) {
+  const ords = state.orders.filter((o) => String(o.merchant_id) === String(me.id) && o.order_type === 'store').sort((a, b) => b.id - a.id);
+  if (!ords.length) return '';
+  return `<div class="card"><h2>طلبات المتجر</h2>
+    <p class="muted" style="margin-top:-4px">وافق على الطلب أو ارفضه واكتب السبب.</p></div>
+  ${ords.map((o) => `<div class="order">
+    <div class="head"><span class="num">${ordNo(o.id)}</span><span class="chip ${o.status === 'delivered' ? 'delivered' : (o.store_status === 'pending' ? 'new' : 'assigned')}">${o.store_status === 'pending' ? 'مستني موافقتك' : (o.store_status === 'rejected' ? 'مرفوض' : (STATUS[o.status] ? STATUS[o.status].label : o.status))}</span></div>
+    <div><b>${esc(o.customer_name || '')}</b> · <span class="muted">${esc(o.customer_phone || '')}</span></div>
+    <div class="req">${esc((o.items || []).map((i) => i.qty + ' × ' + i.name).join('، ') || o.request_text || '')}</div>
+    <div class="muted" style="font-size:12px">${esc(o.address_text || '')} · ${money(num(o.total))} · كاش عند الاستلام</div>
+    ${o.store_status === 'pending' ? `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <input data-reject-note="${o.id}" placeholder="سبب الرفض" style="flex:1;min-width:120px">
+      <button class="btn btn-primary btn-sm" data-store-accept="${o.id}">موافق</button>
+      <button class="btn btn-ghost btn-sm" data-store-reject="${o.id}">رفض</button>
+    </div>` : ''}
+  </div>`).join('')}`;
+}
+
 function merchantHTML() {
   const me = state.account;
   if (!me || me.role !== 'merchant') return authHTML();
@@ -543,6 +833,8 @@ function merchantHTML() {
     <div class="item"><span>مستحق (شحنات لسه)</span><b>${money(due)}</b></div>
     <div class="item"><span>تقييمك</span><b>${ratingAvg('merchant', me.id) != null ? '⭐ ' + ratingAvg('merchant', me.id) : 'لسه مفيش تقييم'}</b></div>
   </div>
+  ${merchantProductsHTML(me)}
+  ${merchantStoreOrdersHTML(me)}
   <div class="card">
     <h2>شحناتي</h2>
     ${mine.length ? mine.map((o) => `<div class="order">
@@ -568,6 +860,64 @@ function wireMerchant() {
   bindT('m-rname', 'rname'); bindT('m-rphone', 'rphone'); bindT('m-raddr', 'raddr'); bindT('m-parcel', 'parcel'); bindT('m-cod', 'cod');
   const b = document.getElementById('btn-merchant-ship');
   if (b) b.onclick = () => submitMerchant();
+  const me = state.account;
+  if (me && me.role === 'merchant') {
+    const catBtn = document.getElementById('btn-mp-cat');
+    if (catBtn) catBtn.onclick = async () => {
+      const el = document.getElementById('mp-cat');
+      const name = (el && el.value || '').trim();
+      if (name.length < 2) return;
+      catBtn.disabled = true;
+      try { await API.createCategory({ merchant_id: me.id, name }); await refreshNow(); } catch (e) { catBtn.disabled = false; }
+    };
+    document.querySelectorAll('[data-cat-del]').forEach((x) => {
+      x.onclick = async () => { x.disabled = true; try { await API.deleteCategory(x.dataset.catDel); await refreshNow(); } catch (e) { x.disabled = false; } };
+    });
+    const save = document.getElementById('btn-mp-save');
+    if (save) save.onclick = async () => {
+      const errBox = document.getElementById('mp-err');
+      const fail = (m) => { if (errBox) { errBox.textContent = m; errBox.style.display = 'block'; } };
+      const name = ((document.getElementById('mp-name') || {}).value || '').trim();
+      const price = num((document.getElementById('mp-price') || {}).value);
+      const desc = ((document.getElementById('mp-desc') || {}).value || '').trim();
+      const img = ((document.getElementById('mp-img') || {}).value || '').trim();
+      const catId = (document.getElementById('mp-cat-id') || {}).value || null;
+      const avail = (document.getElementById('mp-avail') || {}).value !== '0';
+      if (name.length < 2) return fail('اكتب اسم الصنف.');
+      if (!(price > 0)) return fail('اكتب سعر أكبر من صفر.');
+      save.disabled = true;
+      const body = { merchant_id: me.id, name, price, description: desc || null, image_url: img || null, category_id: catId ? Number(catId) : null, available: avail };
+      try {
+        if (state.editingProduct) { await API.patchProduct(state.editingProduct, body); state.editingProduct = null; }
+        else { await API.createProduct(body); }
+        await refreshNow();
+      } catch (e) { save.disabled = false; fail('الصنف مروحش، جرّب تاني.'); }
+    };
+    const cancel = document.getElementById('btn-mp-cancel');
+    if (cancel) cancel.onclick = () => { state.editingProduct = null; render(); };
+    document.querySelectorAll('[data-p-edit]').forEach((x) => { x.onclick = () => { state.editingProduct = x.dataset.pEdit; render(); }; });
+    document.querySelectorAll('[data-p-del]').forEach((x) => {
+      x.onclick = async () => { x.disabled = true; try { await API.deleteProduct(x.dataset.pDel); await refreshNow(); } catch (e) { x.disabled = false; } };
+    });
+    document.querySelectorAll('[data-p-avail]').forEach((x) => {
+      x.onclick = async () => {
+        const p = state.products.find((y) => String(y.id) === String(x.dataset.pAvail));
+        if (!p) return;
+        x.disabled = true;
+        try { await API.patchProduct(p.id, { available: p.available === false }); await refreshNow(); } catch (e) { x.disabled = false; }
+      };
+    });
+    document.querySelectorAll('[data-store-accept]').forEach((x) => {
+      x.onclick = async () => { x.disabled = true; try { await API.patchOrder(x.dataset.storeAccept, { store_status: 'accepted', status: 'waiting' }); await refreshNow(); } catch (e) { x.disabled = false; } };
+    });
+    document.querySelectorAll('[data-store-reject]').forEach((x) => {
+      x.onclick = async () => {
+        const note = (document.querySelector('[data-reject-note="' + x.dataset.storeReject + '"]') || {}).value || '';
+        x.disabled = true;
+        try { await API.patchOrder(x.dataset.storeReject, { store_status: 'rejected', status: 'canceled', canceled_at: new Date().toISOString(), cancel_reason: 'رفض التاجر', cancel_note: (note || '').trim() || null }); await refreshNow(); } catch (e) { x.disabled = false; }
+      };
+    });
+  }
 }
 
 async function submitMerchant() {
@@ -622,6 +972,9 @@ function clockText(d) {
 }
 
 function customerHTML() {
+  if (state.view === 'store') return storeHTML();
+  if (state.view === 'storeCheckout') return storeCheckoutHTML();
+  if (state.view === 'stores') return storesHTML();
   if (state.view === 'place') return placeHTML();
   if (state.view === 'checkout') return checkoutHTML();
   if (state.view === 'done') return doneHTML();
@@ -645,6 +998,11 @@ function menuHomeHTML(c) {
     <p class="muted" style="margin-top:-4px">اختار مطعم وابدأ أوردرك.</p>
   </div>
   <div class="note">التوصيل في حدود ${etaRange()} · الدفع ${esc(CONFIG.paymentLabel)}.</div>
+  <button class="place" id="btn-open-stores">
+    <span class="icon">🏪</span>
+    <span style="flex:1"><b>متاجر التجار</b><small>أصناف بأسعارها وصورها — اطلب من غير ما تكلم حد</small></span>
+    <span class="muted">›</span>
+  </button>
   ${CONFIG.restaurants.map((r) => `
     <button class="place" data-place="${r.id}">
       <span class="icon">${r.emoji || '🍽️'}</span>
@@ -1112,11 +1470,12 @@ function dashHTML() {
     ['customers', 'العملاء'],
     ['gov', 'المحافظات'],
     ['companies', 'الشركات'],
+    ['merchants', 'التجار'],
     ['complaints', 'الشكاوى' + (openComplaints ? ' (' + openComplaints + ')' : '')],
     ['notifs', '🔔 الإشعارات'],
     ['settings', 'الإعدادات']
   ];
-  const adminOnly = { zones: 1, customers: 1, companies: 1, settings: 1 };
+  const adminOnly = { zones: 1, customers: 1, companies: 1, merchants: 1, settings: 1 };
   const tabs = allTabs.filter(([k]) => !comp || !adminOnly[k]);
   const tab = comp && adminOnly[state.dashTab] ? 'orders' : state.dashTab;
   const body = tab === 'orders' ? ordersPanel()
@@ -1126,6 +1485,7 @@ function dashHTML() {
     : tab === 'notifs' ? notifsPanel()
     : tab === 'gov' ? govPanel()
     : tab === 'complaints' ? complaintsPanel()
+    : tab === 'merchants' ? merchantsPanel()
     : tab === 'companies' ? companiesPanel()
     : settingsPanel();
   return `${appbar(comp ? comp.name : 'لوحة التوزيع')}
@@ -1793,6 +2153,9 @@ function wire() {
       };
     });
     document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; render(); }; });
+    wireStore();
+    const openStores = document.getElementById('btn-open-stores');
+    if (openStores) openStores.onclick = () => { state.view = 'stores'; render(); };
     const t = $('#btn-track');
     if (t) t.onclick = () => { state.view = 'track'; render(); };
     if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
@@ -2363,6 +2726,8 @@ async function refreshNow() {
     state.complaints = await API.listComplaints();
     state.ratings = await API.listRatings();
     state.companies = await API.listCompanies();
+    state.products = await API.listProducts();
+    state.categories = await API.listCategories();
   } catch (e) {}
   render();
 }
@@ -2425,6 +2790,8 @@ async function init() {
     state.complaints = complaints || [];
     state.ratings = await API.listRatings().catch(() => []);
     state.companies = await API.listCompanies().catch(() => []);
+    state.products = await API.listProducts().catch(() => []);
+    state.categories = await API.listCategories().catch(() => []);
     state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
@@ -2442,6 +2809,13 @@ async function init() {
           if (!state.draft.phone) state.draft.phone = state.account.phone || '';
         }
       }
+    }
+    const storeParam = (new URLSearchParams(location.search).get('store') || '').trim();
+    if (storeParam && state.appMode === 'app') {
+      state.route = 'customer';
+      state.guest = !state.account;
+      state.storeMerchantId = storeParam;
+      state.view = 'store';
     }
     applySettings(settings);
     state.signature = signatureOf(state.orders);
