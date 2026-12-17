@@ -52,6 +52,43 @@ const CONFIG = {
   ]
 };
 
+/* صوت الكلاكس — Web Audio، من غير ملفات صوت */
+const Sfx = {
+  ctx: null,
+  get muted() { try { return localStorage.getItem('tawseel.muted') === '1'; } catch (e) { return false; } },
+  set muted(v) { try { localStorage.setItem('tawseel.muted', v ? '1' : '0'); } catch (e) {} },
+  unlock() {
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+      }
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+    } catch (e) {}
+  },
+  honk() {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime;
+    [[0, 740], [0.2, 560]].forEach(([off, freq]) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t0 + off);
+      g.gain.exponentialRampToValueAtTime(0.16, t0 + off + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.18);
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start(t0 + off);
+      o.stop(t0 + off + 0.19);
+    });
+    try { if (navigator.vibrate) navigator.vibrate([90, 70, 90]); } catch (e) {}
+  }
+};
+
 const STATUS = {
   new:       { label: 'جديد',      cls: 'new' },
   assigned:  { label: 'مع طيار',   cls: 'assigned' },
@@ -222,6 +259,7 @@ const state = {
   geoAsked: false,
   assignedNotice: null,
   notifSeen: 0,
+  notifKey: undefined,
   driver: null,          // الطيار المسجل دخوله
   drivers: [],           // كل الطيارين المسجلين (من الداتابيز)
   authMode: 'login',     // login | signup
@@ -687,6 +725,22 @@ function orderEvents() {
   return ev.filter((e) => e.at).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 12);
 }
 
+function notifyChange(orders) {
+  let key;
+  if (state.route === 'driver' && state.driver) {
+    key = 'd:' + (orders || []).filter((o) => String(o.driver_id) === String(state.driver.id) && o.status !== 'delivered').map((o) => o.id).join(',');
+  } else if (state.route === 'customer') {
+    key = state.placedOrder ? 'c:' + state.placedOrder.status + ':' + (state.placedOrder.driver_name || '') : '';
+  } else {
+    key = 'e:' + orderEvents().slice(0, 2).map((e) => e.text).join('|');
+  }
+  if (state.notifKey === undefined) { state.notifKey = key; return; }
+  if (key !== state.notifKey) {
+    state.notifKey = key;
+    Sfx.honk();
+  }
+}
+
 function relTime(iso) {
   const diff = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
   if (diff < 60) return 'دلوقتي';
@@ -700,7 +754,11 @@ function notifsPanel() {
   if (!ev.length) return `<div class="card empty">مفيش إشعارات لسه.</div>`;
   return `<div class="card"><h2>الإشعارات</h2>
     <p class="muted" style="margin-top:-4px">آخر الأحداث من الأوردرات — بيتحدث لوحده.</p>
-    <button class="btn btn-ghost btn-sm" id="btn-enable-notif" style="margin:6px 0 10px">شغّل إشعارات المتصفح</button>
+    <div class="row" style="gap:8px;margin:6px 0 10px;flex-wrap:wrap">
+      <button class="btn btn-ghost btn-sm" id="btn-enable-notif">شغّل إشعارات المتصفح</button>
+      <button class="btn btn-ghost btn-sm" id="btn-sound">${Sfx.muted ? '🔇 الصوت مقفول' : '🔔 صوت الكلاكس شغال'}</button>
+      <button class="btn btn-ghost btn-sm" id="btn-test-sound">جرّب الصوت</button>
+    </div>
     ${ev.map((e) => `<div class="notif"><span>${esc(e.text)}</span><span class="muted">${relTime(e.at)}</span></div>`).join('')}
   </div>`;
 }
@@ -790,6 +848,7 @@ function driverHTML() {
   <div class="row" style="margin-bottom:10px">
     <span class="muted">${esc(me.phone)}</span>
     <button class="btn btn-ghost btn-sm" id="btn-logout">تسجيل خروج</button>
+    <button class="btn btn-ghost btn-sm" id="btn-sound-drv">${Sfx.muted ? '🔇' : '🔔'}</button>
   </div>
   <div class="card">
     <h2>موقعي</h2>
@@ -1207,6 +1266,10 @@ async function placeOrder() {
 /* ---------- لوحة التوزيع ---------- */
 function wireDash() {
   document.querySelectorAll('[data-dashtab]').forEach((b) => { b.onclick = () => { state.dashTab = b.dataset.dashtab; render(); }; });
+  const snd = document.getElementById('btn-sound');
+  if (snd) snd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
+  const tst = document.getElementById('btn-test-sound');
+  if (tst) tst.onclick = () => { Sfx.unlock(); Sfx.honk(); };
   const en = document.getElementById('btn-enable-notif');
   if (en) en.onclick = async () => {
     try {
@@ -1329,6 +1392,8 @@ function wireDash() {
 
 /* ---------- شاشة الطيار ---------- */
 function wireDriver() {
+  const sd = document.getElementById('btn-sound-drv');
+  if (sd) sd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const lo = $('#btn-logout');
   if (lo) lo.onclick = () => {
     state.driver = null;
@@ -1445,6 +1510,7 @@ async function poll() {
         }
         state.placedOrder = fresh;
         state.orders = orders;
+        notifyChange(orders);
         render();
       }
       return;
@@ -1453,6 +1519,7 @@ async function poll() {
     if (sig !== state.signature) {
       state.orders = orders;
       state.signature = sig;
+      notifyChange(orders);
       render();
     }
   } catch (e) {}
@@ -1535,5 +1602,10 @@ function pressify() {
     if (e.pointerType === 'mouse') release(e.target.closest && e.target.closest(SEL));
   });
 }
+
+/* فتح الصوت على أول لمسة من المستخدم (قيد المتصفحات) */
+['pointerdown', 'touchstart', 'click', 'keydown'].forEach((ev) => {
+  document.addEventListener(ev, () => Sfx.unlock(), { passive: true });
+});
 
 document.addEventListener('DOMContentLoaded', () => { pressify(); init(); });
