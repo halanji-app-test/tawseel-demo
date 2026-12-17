@@ -218,6 +218,9 @@ const API = {
   patchProduct(id, patch) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) }); },
   deleteProduct(id) { return this.req('products?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }); },
   listPenalties() { return this.req('driver_penalties?select=*&order=id.desc&limit=300'); },
+  listShifts() { return this.req('driver_shifts?select=id,driver_id,driver_name,started_at,last_seen_at,ended_at&order=started_at.desc&limit=800'); },
+  createShift(x) { return this.req('driver_shifts', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(x) }).then((r) => r && r[0]); },
+  patchShift(id, patch) { return this.req('driver_shifts?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) }); },
   createPenalty(p) { return this.req('driver_penalties', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(p) }).then((r) => r && r[0]); },
   listCategories() { return this.req('categories?select=*&order=sort.asc,id.asc'); },
   createCategory(c) { return this.req('categories', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]); },
@@ -250,7 +253,7 @@ const API = {
     return this.req('customers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
   },
   listDrivers() {
-    return this.req('drivers?select=id,name,phone,active,kind,company_id,lat,lon,loc_at,created_at&order=id.asc');
+    return this.req('drivers?select=id,name,phone,active,kind,company_id,lat,lon,loc_at,online,last_seen,created_at&order=id.asc');
   },
   assignIfWaiting(id, d) {
     return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
@@ -270,6 +273,11 @@ const API = {
   },
   patchComplaintsByPhone(phone, patch) {
     return this.req('complaints?customer_phone=eq.' + encodeURIComponent(phone), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
+  patchDriverKeepalive(id, patch) {
+    try {
+      fetch(CONFIG.supabaseUrl + '/rest/v1/drivers?id=eq.' + encodeURIComponent(id), { method: 'PATCH', keepalive: true, headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+    } catch (e) {}
   },
   patchDriver(id, patch) {
     return this.req('drivers?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
@@ -340,8 +348,9 @@ const state = {
   editingProduct: null,
   editProfile: false,
   geoStatus: 'pending',
-  rejectFor: null,
-  rejectReason: '',
+  shifts: [],
+  presenceTimer: null,
+  presenceWired: false,
   drvMapSig: null,
   geoTimer: null,
   guest: false,
@@ -1727,7 +1736,7 @@ function ordersPanel() {
   const queue = localOrders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
   const shown = queue.concat(localOrders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
   const queueNote = queue.length
-    ? `<div class="notice">طابور الانتظار: ${queue.length} أوردر مستني طيار — أول ما طيار يفضى بيتعيّن له الأقدم أوتوماتيك.</div>`
+    ? `<div class="notice">طابور الانتظار: ${queue.length} أوردر مستني طيار — متاح دلوقتي ${myDrivers().filter((d) => driverIsAvailable(d)).length} طيار. أول ما طيار يفضى أو يفتح التطبيق بيتعيّن له الأقدم أوتوماتيك.</div>`
     : '';
   const filterBar = `<div class="card">
     <h2>سجل الأوردرات</h2>
@@ -1808,10 +1817,11 @@ function driversPanel() {
     return `<div class="order">
       <div class="head">
         <span class="num">${esc(d.name)}</span>
-        <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول — معاه أوردر' + (open[0] ? ' ' + ordNo(open[0].id) : '') : 'متاح'}</span>
+        <span class="chip ${busy ? 'assigned' : (driverIsAvailable(d) ? 'picked' : 'new')}">${busy ? 'مشغول — معاه أوردر' + (open[0] ? ' ' + ordNo(open[0].id) : '') : (driverIsAvailable(d) ? 'متاح' : 'مش متاح — قافل التطبيق')}</span>
       </div>
       <div class="muted">${esc(d.phone)}${rt != null ? ' · ⭐ ' + rt : ''}${pen ? ' · خصم رفض ' + (Math.round(pen * 10) / 10) : ''}</div>
-      <div class="muted" style="font-size:12px">${esc(loc)}${d.lat != null ? ' · (' + Number(d.lat).toFixed(4) + ', ' + Number(d.lon).toFixed(4) + ')' : ''}</div>
+      <div class="muted" style="font-size:12px">${esc(loc)}${d.last_seen ? ' · آخر ظهور ' + relTime(d.last_seen) : ''}${d.lat != null ? ' · (' + Number(d.lat).toFixed(4) + ', ' + Number(d.lon).toFixed(4) + ')' : ''}</div>
+      <div class="muted" style="font-size:12px">ساعات العمل: النهاردة <b>${hrs(shiftTotals(d.id).day)}</b> · آخر ٧ أيام <b>${hrs(shiftTotals(d.id).week)}</b> · الشهر <b>${hrs(shiftTotals(d.id).month)}</b></div>
       <div class="row" style="margin-top:8px">
         <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
         <span class="muted">إجمالي أوردراته: <b>${mine.length}</b></span>
@@ -2084,37 +2094,126 @@ function startGeoTimer() {
   }, 45000);
 }
 
-const REJECT_REASONS = ['الأوردر مش مستاهل / قيمته قليلة', 'المسافة بعيدة', 'مفيش بنزين', 'مش في منطقتي', 'عندي أوردر تاني', 'سبب تاني'];
+/* ===== الحضور: الطيار متاح بس لو التطبيق مفتوح والموقع شغال ===== */
+const PRESENCE_TTL_MS = 90000;
 
-function rejectReasonText() {
-  const note = ((document.getElementById('rej-note') || {}).value || '').trim();
-  if (state.rejectReason === 'سبب تاني') return note ? ('سبب تاني: ' + note) : '';
-  return state.rejectReason || '';
+function driverOnlineNow() {
+  return !!(state.driver && state.geoStatus === 'ok' && document.visibilityState !== 'hidden');
 }
 
-function rejectBox(o) {
+function driverIsAvailable(d) {
+  if (!d || (d.kind || 'driver') === 'courier') return false;
+  if (d.online !== true || !d.last_seen) return false;
+  if (Date.now() - new Date(d.last_seen).getTime() > PRESENCE_TTL_MS) return false;
+  return d.lat != null && d.lon != null;
+}
+
+/* ===== ساعات العمل ===== */
+function getOpenShift() {
+  try {
+    const raw = localStorage.getItem('tawseel.shift');
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || !o.id || !o.driver_id) return null;
+    if (!state.driver || String(o.driver_id) !== String(state.driver.id)) return null;
+    return o;
+  } catch (e) { return null; }
+}
+function setOpenShift(o) {
+  try { o ? localStorage.setItem('tawseel.shift', JSON.stringify(o)) : localStorage.removeItem('tawseel.shift'); } catch (e) {}
+}
+async function openShift(me) {
+  const cur = getOpenShift();
+  const ts = new Date().toISOString();
+  if (cur) {
+    const row = (state.shifts || []).find((x) => String(x.id) === String(cur.id));
+    if (row && !row.ended_at) { row.last_seen_at = ts; API.patchShift(cur.id, { last_seen_at: ts }).catch(() => {}); return; }
+  }
+  try {
+    const row = await API.createShift({ driver_id: me.id, driver_name: me.name, started_at: ts, last_seen_at: ts });
+    if (row && row.id) { setOpenShift({ id: row.id, driver_id: me.id }); state.shifts = [row].concat(state.shifts || []); }
+  } catch (e) {}
+}
+function closeShift(ts) {
+  const cur = getOpenShift();
+  if (!cur) return;
+  setOpenShift(null);
+  const row = (state.shifts || []).find((x) => String(x.id) === String(cur.id));
+  if (row) { row.ended_at = ts; row.last_seen_at = ts; }
+  API.patchShift(cur.id, { ended_at: ts, last_seen_at: ts }).catch(() => {});
+}
+function shiftSecs(sh) {
+  const start = new Date(sh.started_at).getTime();
+  if (!start) return 0;
+  const endRaw = sh.ended_at || sh.last_seen_at || sh.started_at;
+  const end = new Date(endRaw).getTime() + (sh.ended_at ? 0 : PRESENCE_TTL_MS);
+  return Math.max(0, Math.round((Math.min(Date.now(), end) - start) / 1000));
+}
+function shiftTotals(driverId) {
+  const now = new Date();
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const weekStart = dayStart - 6 * 86400000;
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  let day = 0, week = 0, month = 0, total = 0, count = 0;
+  (state.shifts || []).filter((sh) => String(sh.driver_id) === String(driverId)).forEach((sh) => {
+    const secs = shiftSecs(sh);
+    if (!secs) return;
+    total += secs; count++;
+    const t = new Date(sh.started_at).getTime();
+    if (t >= dayStart) day += secs;
+    if (t >= weekStart) week += secs;
+    if (t >= monthStart) month += secs;
+  });
+  return { day, week, month, total, count };
+}
+function hrs(secs) {
+  if (!secs) return '0 د';
+  const h = Math.floor(secs / 3600);
+  const m = Math.round((secs % 3600) / 60);
+  if (!h) return m + ' د';
+  return h + ' س' + (m ? ' ' + m + ' د' : '');
+}
+
+async function presenceBeat() {
   const me = state.driver;
-  const pool = state.drivers
-    .filter((d) => (d.kind || 'driver') !== 'courier')
-    .filter((d) => String(d.id) !== String(me.id))
-    .filter((d) => !me.company_id || String(d.company_id) === String(me.company_id))
-    .filter((d) => !driverBusy(d));
-  const chosen = state.rejectReason || '';
-  return `<div class="card" style="margin-top:8px">
-    <h2>مش هقدر استلم — السبب إيه؟</h2>
-    <p class="muted" style="margin-top:-4px">اختار السبب الأول، وبعدها ابعته لطيار تاني أو رجّعه للشركة.</p>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
-      ${REJECT_REASONS.map((r) => `<button class="btn btn-sm ${chosen === r ? 'btn-soft' : 'btn-ghost'}" data-rej-reason="${esc(r)}">${esc(r)}</button>`).join('')}
-    </div>
-    ${chosen === 'سبب تاني' ? `<div class="field"><label>اكتب السبب</label><input id="rej-note" value="${esc(state.rejectNote || '')}" placeholder="اكتب سبب الرفض"></div>` : ''}
-    ${!chosen ? '<div class="muted" style="font-size:12px;margin-bottom:8px">لازم تختار سبب قبل ما الأوردر يتحول.</div>' : ''}
-    ${chosen ? (pool.length ? pool.map((d) => `<div class="item">
-      <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)}${d.loc_at ? ' · آخر موقع ' + relTime(d.loc_at) : ''}</div></span>
-      <button class="btn btn-soft btn-sm" data-drv-send="${o.id}:${d.id}">ابعته لـ ${esc(d.name)}</button>
-    </div>`).join('') : '<div class="muted">مفيش طيارين فاضيين من شركتك دلوقتي.</div>') : ''}
-    ${chosen ? `<button class="btn btn-ghost btn-block" data-drv-queue="${o.id}" style="margin-top:8px">رجّعه لطابور الشركة</button>` : ''}
-    <button class="btn btn-ghost btn-block" data-drv-keep="${o.id}" style="margin-top:6px">خلاص، هاخده أنا</button>
-  </div>`;
+  if (!me) return;
+  const ok = driverOnlineNow();
+  const ts = new Date().toISOString();
+  const patch = { online: ok, last_seen: ts };
+  if (ok) {
+    patch.lat = me.lat == null ? null : me.lat;
+    patch.lon = me.lon == null ? null : me.lon;
+    patch.loc_at = me.loc_at || ts;
+  }
+  me.online = ok; me.last_seen = ts;
+  if (ok) await openShift(me); else closeShift(ts);
+  API.patchDriver(me.id, patch).catch(() => {});
+}
+function startPresence() {
+  if (state.presenceTimer) return;
+  presenceBeat();
+  state.presenceTimer = setInterval(presenceBeat, 25000);
+}
+function stopPresence(sendOff) {
+  if (state.presenceTimer) { clearInterval(state.presenceTimer); state.presenceTimer = null; }
+  const me = state.driver;
+  if (!me) return;
+  const ts = new Date().toISOString();
+  closeShift(ts);
+  if (sendOff) {
+    me.online = false; me.last_seen = ts;
+    API.patchDriverKeepalive(me.id, { online: false, last_seen: ts });
+  }
+}
+function wirePresenceEvents() {
+  if (state.presenceWired) return;
+  state.presenceWired = true;
+  window.addEventListener('pagehide', () => { if (state.driver) stopPresence(true); });
+  document.addEventListener('visibilitychange', () => {
+    if (!state.driver) return;
+    if (document.visibilityState === 'hidden') stopPresence(true);
+    else { presenceBeat(); startPresence(); }
+  });
 }
 
 function driverHTML() {
@@ -2129,6 +2228,13 @@ function driverHTML() {
     <button class="btn btn-ghost btn-sm" id="btn-sound-drv">${Sfx.muted ? '🔇' : '🔔'}</button>
   </div>
   <div class="row" style="margin-bottom:10px">${profileBlock()}</div>
+  <div class="card">
+    <h2>حالة الاستلام</h2>
+    ${driverOnlineNow()
+      ? `<div class="notice ok">متاح — الأوردرات بتوصلك أوتوماتيك.</div>`
+      : `<div class="error">مش متاح — مش هتوصلك أوردرات دلوقتي.</div>
+         <div class="muted" style="font-size:12px;margin-top:6px">عشان تبقى متاح: التطبيق مفتوح والموقع شغال. لو قفلت التطبيق أو قفلت الموقع، بترجع لوحدك «مش متاح».</div>`}
+  </div>
   <div class="card">
     <h2>موقعي</h2>
     ${state.geoStatus === 'ok' ? `<p class="muted" style="margin-top:-4px">موقعك بيتاخد من الـGPS لوحده وبيتحدث كل دقيقة تقريبًا — مش محتاج تكتب حاجة.</p>
@@ -2153,9 +2259,7 @@ function driverHTML() {
       <div class="row" style="margin-top:10px;margin-bottom:4px">
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
-        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-drv-reject="${o.id}" style="margin-top:8px">مش هقدر استلم</button>` : ''}
       </div>
-      ${(o.status === 'assigned' || o.status === 'picked') && String(state.rejectFor || '') === String(o.id) ? rejectBox(o) : ''}
       ${cardLine(o)}
       ${isDelayed(o) ? `<div class="error">متأخر عن الوقت المتوقع (${etaClock(o)})</div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : ''}
@@ -2177,6 +2281,14 @@ function driverHTML() {
     <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
     <div class="item"><span>مستحق (شغال عليه)</span><b>${money(mine.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
     <div class="item"><span>عدد الأوردرات المسلّمة</span><b>${done.length}</b></div>
+  </div>
+  <div class="card">
+    <h2>ساعات عملي</h2>
+    ${(() => { const t = shiftTotals(me.id); return `<div class="item"><span>النهاردة</span><b>${hrs(t.day)}</b></div>
+      <div class="item"><span>آخر ٧ أيام</span><b>${hrs(t.week)}</b></div>
+      <div class="item"><span>الشهر ده</span><b>${hrs(t.month)}</b></div>
+      <div class="item"><span>الإجمالي المسجل</span><b>${hrs(t.total)}</b></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">الساعات بتتحسب لوحدها طول ما التطبيق مفتوح والموقع شغال، وبتتسجل في تاريخك.</div>`; })()}
   </div>
   <div class="card">
     <h2>تقييمي</h2>
@@ -2413,6 +2525,7 @@ function wire() {
           await API.createRating({ order_id: o.id || null, target_type: type, target_id: Number(id) || null, stars: Number(stars), comment: null });
           state.rateDone[key] = true;
           state.ratings = await API.listRatings();
+      state.shifts = await API.listShifts();
           render();
         } catch (e) { b.disabled = false; }
       };
@@ -2946,6 +3059,7 @@ function wireDriver() {
   if (sd) sd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const lo = $('#btn-logout');
   if (lo) lo.onclick = () => {
+    stopPresence(true);
     state.driver = null;
     state.account = null;
     state.role = null;
@@ -2978,46 +3092,9 @@ function wireDriver() {
     }
   };
   startGeoTimer();
+  wirePresenceEvents();
+  startPresence();
   if (!state.geoAsked) { state.geoAsked = true; locateDriver(true); }
-  document.querySelectorAll('[data-drv-reject]').forEach((b) => {
-    b.onclick = () => { state.rejectFor = b.dataset.drvReject; state.rejectReason = ''; state.rejectNote = ''; render(); };
-  });
-  document.querySelectorAll('[data-rej-reason]').forEach((b) => {
-    b.onclick = () => { state.rejectReason = b.dataset.rejReason; render(); };
-  });
-  document.querySelectorAll('[data-drv-keep]').forEach((b) => {
-    b.onclick = () => { state.rejectFor = null; state.rejectReason = ''; render(); };
-  });
-  document.querySelectorAll('[data-drv-send]').forEach((b) => {
-    b.onclick = async () => {
-      const parts = String(b.dataset.drvSend).split(':');
-      const oid = parts[0], did = parts[1];
-      const d = state.drivers.find((x) => String(x.id) === String(did));
-      if (!d) return;
-      b.disabled = true;
-      const why = rejectReasonText();
-      if (!why) { b.disabled = false; state.error = 'اختار سبب الرفض الأول.'; render(); return; }
-      try {
-        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(oid), points: 0.5, reason: 'رفض أوردر — ' + why }).catch(() => {});
-        await API.patchOrder(oid, { driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), reject_reason: why });
-        state.rejectFor = null;
-        await refreshNow();
-      } catch (e) { b.disabled = false; }
-    };
-  });
-  document.querySelectorAll('[data-drv-queue]').forEach((b) => {
-    b.onclick = async () => {
-      b.disabled = true;
-      const whyQ = rejectReasonText();
-      if (!whyQ) { b.disabled = false; state.error = 'اختار سبب الرفض الأول.'; render(); return; }
-      try {
-        await API.createPenalty({ driver_id: (state.driver && state.driver.id) || null, driver_name: (state.driver && state.driver.name) || null, order_id: Number(b.dataset.drvQueue), points: 0.5, reason: 'رفض أوردر — ' + whyQ }).catch(() => {});
-        await API.patchOrder(b.dataset.drvQueue, { driver_id: null, driver_name: null, status: 'waiting', assigned_at: null, company_id: null, rejected_by: (state.driver && state.driver.name) || null, rejected_at: new Date().toISOString(), reject_reason: whyQ, canceled_at: null, cancel_reason: null });
-        state.rejectFor = null;
-        await refreshNow();
-      } catch (e) { b.disabled = false; }
-    };
-  });
   state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
     if (!node || o.pickup_lat == null || o.drop_lat == null) return;
@@ -3064,7 +3141,7 @@ async function autoAssignOnce() {
     if (!waiting.length) return false;
     const busy = new Set(orders.filter((o) => o.driver_id && (o.status === 'assigned' || o.status === 'picked')).map((o) => String(o.driver_id)));
     const drivers = (state.drivers && state.drivers.length) ? state.drivers : await API.listDrivers();
-    const free = drivers.filter((d) => (d.kind || 'driver') !== 'courier').filter((d) => !busy.has(String(d.id)));
+    const free = drivers.filter((d) => driverIsAvailable(d)).filter((d) => !busy.has(String(d.id)));
     if (!free.length) return false;
     let changed = false;
     for (const o of waiting) {
@@ -3091,6 +3168,7 @@ async function refreshNow() {
     state.merchants = await API.listMerchants();
     state.complaints = await API.listComplaints();
     state.ratings = await API.listRatings();
+    state.shifts = await API.listShifts();
     state.companies = await API.listCompanies();
     state.products = await API.listProducts();
     state.categories = await API.listCategories();
@@ -3129,11 +3207,12 @@ async function poll() {
     }
     let driversMoved = false;
     try {
-      const before = JSON.stringify((state.drivers || []).map((d) => [d.id, d.lat, d.lon, d.loc_at]));
+      const before = JSON.stringify((state.drivers || []).map((d) => [d.id, d.lat, d.lon, d.loc_at, d.online, d.last_seen]));
       state.complaints = await API.listComplaints();
       state.ratings = await API.listRatings();
+      state.shifts = await API.listShifts();
       state.drivers = await API.listDrivers();
-      driversMoved = before !== JSON.stringify(state.drivers.map((d) => [d.id, d.lat, d.lon, d.loc_at]));
+      driversMoved = before !== JSON.stringify(state.drivers.map((d) => [d.id, d.lat, d.lon, d.loc_at, d.online, d.last_seen]));
     } catch (e) {}
     const sig = signatureOf(orders);
     const changed = sig !== state.signature || driversMoved;
