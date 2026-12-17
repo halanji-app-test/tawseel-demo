@@ -56,6 +56,7 @@ const STATUS = {
   new:       { label: 'جديد',      cls: 'new' },
   assigned:  { label: 'مع طيار',   cls: 'assigned' },
   picked:    { label: 'في الطريق', cls: 'picked' },
+  waiting:   { label: 'مستني طيار', cls: 'new' },
   delivered: { label: 'اتسلّم',    cls: 'delivered' }
 };
 
@@ -153,6 +154,13 @@ const API = {
   },
   listDrivers() {
     return this.req('drivers?select=id,name,phone,active,lat,lon,loc_at,created_at&order=id.asc');
+  },
+  assignIfWaiting(id, d) {
+    return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
+      method: 'PATCH',
+      headers: this.headers({ 'Prefer': 'return=representation' }),
+      body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned' })
+    }).then((r) => !!(r && r.length));
   },
   patchDriver(id, patch) {
     return this.req('drivers?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
@@ -548,7 +556,7 @@ function doneHTML() {
 
 function stepsHTML(status) {
   const order = ['new', 'assigned', 'picked', 'delivered'];
-  const idx = order.indexOf(status);
+  const idx = status === 'waiting' ? 0 : order.indexOf(status);
   return `<div class="steps">${order.map((s, i) =>
     `<div class="${i <= idx ? 'on' : ''}"><div class="bar"></div>${STATUS[s].label}</div>`).join('')}</div>`;
 }
@@ -560,7 +568,7 @@ function trackHTML() {
   <div class="card">
     <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
     ${stepsHTML(o.status)}
-    <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : 'لسه بيتم تعيين طيار.'}</p>
+    <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
   </div>
   ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
   <div class="card">
@@ -593,13 +601,18 @@ function dashHTML() {
 
 function ordersPanel() {
   if (!state.orders.length) return `<div class="card empty">مفيش أوردرات لسه. اعمل أوردر من صفحة العميل.</div>`;
-  return state.orders.map((o) => {
+  const queue = state.orders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
+  const shown = queue.concat(state.orders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
+  const queueNote = queue.length
+    ? `<div class="notice">طابور الانتظار: ${queue.length} أوردر مستني طيار — أول ما طيار يفضى بيتعيّن له الأقدم أوتوماتيك.</div>`
+    : '';
+  return queueNote + shown.map((o) => {
     const s = STATUS[o.status] || STATUS.new;
     const items = (o.items || []).map((i) => `${esc(i.name)} × ${i.qty}`).join('، ');
     return `<div class="order">
       <div class="head">
         <span class="num">${ordNo(o.id)}</span>
-        <span class="chip ${s.cls}">${s.label}</span>
+        <span class="chip ${s.cls}">${s.label}${o.status === 'waiting' ? ' — دور ' + (queue.findIndex((q) => q.id === o.id) + 1) : ''}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
       ${o.customer_picked ? `<div class="muted" style="font-size:12px">العميل اختار الطيار: <b>${esc(o.driver_name || '')}</b></div>` : ''}
@@ -1138,7 +1151,7 @@ async function placeOrder() {
     driver_id: state.chosenDriver ? state.chosenDriver.id : null,
     driver_name: state.chosenDriver ? state.chosenDriver.name : null,
     customer_picked: !!state.chosenDriver,
-    status: state.chosenDriver ? 'assigned' : 'new'
+    status: state.chosenDriver ? 'assigned' : 'waiting'
   };
   try {
     const created = await API.createOrder(payload);
@@ -1340,7 +1353,29 @@ function signatureOf(list) {
   return (list || []).map((o) => o.id + ':' + o.status + ':' + (o.driver_id || '')).join('|');
 }
 
+async function autoAssignOnce() {
+  try {
+    const orders = await API.listOrders();
+    const waiting = orders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
+    if (!waiting.length) return false;
+    const busy = new Set(orders.filter((o) => o.driver_id && (o.status === 'assigned' || o.status === 'picked')).map((o) => String(o.driver_id)));
+    const drivers = (state.drivers && state.drivers.length) ? state.drivers : await API.listDrivers();
+    const free = drivers.filter((d) => !busy.has(String(d.id)));
+    if (!free.length) return false;
+    let changed = false;
+    for (const o of waiting) {
+      const d = free.shift();
+      if (!d) break;
+      if (await API.assignIfWaiting(o.id, d)) changed = true;
+    }
+    return changed;
+  } catch (e) { return false; }
+}
+
 async function refreshNow() {
+  try {
+    await autoAssignOnce();
+  } catch (e) {}
   try {
     state.orders = await API.listOrders();
     state.signature = signatureOf(state.orders);
@@ -1358,6 +1393,7 @@ async function poll() {
   const ae = document.activeElement;
   if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
   try {
+    await autoAssignOnce();
     const orders = await API.listOrders();
     if (state.route === 'customer' && state.view === 'track' && state.placedOrder) {
       const fresh = orders.find((o) => o.id === state.placedOrder.id);
