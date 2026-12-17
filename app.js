@@ -14,6 +14,12 @@ const CONFIG = {
   paymentLabel: 'كاش عند الاستلام',
   pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
   accessCode: '1234',
+  branch: {
+    name: 'فرع بورسعيد',
+    address: 'المناخ — بورسعيد (العنوان النهائي بيتحدد من الشركة)',
+    hours: 'يوميًا من ١٠ ص إلى ١٢ م',
+    mapUrl: 'https://www.google.com/maps/search/?api=1&query=Port+Said+Egypt'
+  },
   // أسعار شحن المحافظات المبدئية (بالجنيه) — الشركة تعدلها من هنا
   govPrices: {
     'الإسكندرية': 60, 'القاهرة': 55, 'الجيزة': 55, 'القليوبية': 50, 'المنوفية': 50,
@@ -102,6 +108,7 @@ const STATUS = {
   assigned:  { label: 'مع طيار',   cls: 'assigned' },
   picked:    { label: 'في الطريق', cls: 'picked' },
   waiting:   { label: 'مستني طيار', cls: 'new' },
+  canceled:  { label: 'ملغي', cls: 'new' },
   delivered: { label: 'اتسلّم',    cls: 'delivered' }
 };
 
@@ -169,7 +176,7 @@ const API = {
     return text ? JSON.parse(text) : null;
   },
   listOrders() {
-    return this.req('orders?select=*&order=id.desc&limit=100');
+    return this.req('orders?select=*&order=id.desc&limit=1000');
   },
   getOrder(id) {
     return this.req('orders?select=*&id=eq.' + encodeURIComponent(id)).then((r) => (r && r[0]) || null);
@@ -188,6 +195,24 @@ const API = {
       body: JSON.stringify(Object.assign({ updated_at: new Date().toISOString() }, patch))
     });
   },
+  findMerchantByPhone(phone) {
+    return this.req('merchants?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
+  },
+  createMerchant(m) {
+    return this.req('merchants', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(m) }).then((r) => r && r[0]);
+  },
+  listMerchants() {
+    return this.req('merchants?select=id,name,phone&order=id.asc');
+  },
+  listComplaints() {
+    return this.req('complaints?select=*&order=id.desc&limit=200');
+  },
+  createComplaint(c) {
+    return this.req('complaints', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(c) }).then((r) => r && r[0]);
+  },
+  patchComplaint(id, patch) {
+    return this.req('complaints?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
+  },
   listCustomers() {
     return this.req('customers?select=id,name,phone,created_at&order=id.asc');
   },
@@ -204,7 +229,7 @@ const API = {
     return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
       method: 'PATCH',
       headers: this.headers({ 'Prefer': 'return=representation' }),
-      body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned' })
+      body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString() })
     }).then((r) => !!(r && r.length));
   },
   patchDriver(id, patch) {
@@ -263,6 +288,13 @@ const state = {
   account: null,         // حساب مسجل في تطبيق الواحد (عميل أو طيار)
   role: null,            // customer | driver
   customers: [],
+  merchants: [],
+  complaints: [],
+  cancelFor: null,
+  complaintSent: null,
+  logQ: '',
+  logFrom: '',
+  logTo: '',
   chosenDriver: null,
   geoAsked: false,
   assignedNotice: null,
@@ -421,6 +453,122 @@ function appbar(sub) {
   </div>`;
 }
 
+function merchantHTML() {
+  const me = state.account;
+  if (!me || me.role !== 'merchant') return authHTML();
+  const mine = state.orders.filter((o) => String(o.merchant_id) === String(me.id)).sort((a, b) => b.id - a.id);
+  const done = mine.filter((o) => o.status === 'delivered');
+  const collected = done.reduce((sum, o) => sum + (num(o.cod_amount) || 0), 0);
+  const due = mine.filter((o) => o.status !== 'delivered' && o.status !== 'canceled').reduce((sum, o) => sum + (num(o.cod_amount) || 0), 0);
+  const govs = Object.keys(CONFIG.govPrices).sort();
+  const gov = state.draft.gov || '';
+  return `${appbar('تاجر: ' + me.name)}
+  <div class="row" style="margin-bottom:10px">
+    <span class="muted">${esc(me.phone)}</span>
+    <button class="btn btn-ghost btn-sm" id="btn-logout-m">تسجيل خروج</button>
+  </div>
+  <div class="card">
+    <h2>شحنة جديدة</h2>
+    <div class="field"><label>المحافظة</label>
+      <select id="m-gov">
+        <option value="">اختار المحافظة</option>
+        ${govs.map((g) => `<option value="${esc(g)}" ${g === gov ? 'selected' : ''}>${esc(g)} — ${CONFIG.govPrices[g]} ${CONFIG.currency}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>اسم المستلم</label><input id="m-rname" value="${esc(state.draft.rname || '')}" placeholder="اسم اللي هيستلم"></div>
+    <div class="field"><label>موبايل المستلم</label><input id="m-rphone" inputmode="tel" value="${esc(state.draft.rphone || '')}" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>العنوان بالتفصيل</label><input id="m-raddr" value="${esc(state.draft.raddr || '')}" placeholder="المدينة، الشارع، علامة مميزة"></div>
+    <div class="field"><label>وصف الشحنة</label><textarea id="m-parcel" placeholder="مثال: طلب أونلاين — كرتونة">${esc(state.draft.parcel || '')}</textarea></div>
+    <div class="field"><label>المبلغ المطلوب تحصيله (اختياري)</label><input id="m-cod" inputmode="decimal" value="${esc(state.draft.cod || '')}" placeholder="مثال: 250"></div>
+    <div class="item"><span>سعر الشحن${gov ? ' — ' + esc(gov) : ''}</span><b id="m-fee">${gov ? money(CONFIG.govPrices[gov]) : '—'}</b></div>
+    <div class="muted" style="font-size:12px">سعر الشحن بيتأكد من الشركة. الأسعار مبدئية وقابلة للتعديل.</div>
+    <button class="btn btn-primary btn-block" id="btn-merchant-ship" style="margin-top:10px" ${state.busy ? 'disabled' : ''}>${state.busy ? 'جاري الإرسال…' : 'أرسل الشحنة'}</button>
+  </div>
+  <div class="card">
+    <h2>كشف حساب</h2>
+    <div class="item"><span>عدد الشحنات</span><b>${mine.length}</b></div>
+    <div class="item"><span>اتسلّم</span><b>${done.length}</b></div>
+    <div class="item"><span>اتحصّل (كاش)</span><b>${money(collected)}</b></div>
+    <div class="item"><span>مستحق (شحنات لسه)</span><b>${money(due)}</b></div>
+  </div>
+  <div class="card">
+    <h2>شحناتي</h2>
+    ${mine.length ? mine.map((o) => `<div class="order">
+      <div class="head"><span class="num">${ordNo(o.id)}</span><span class="chip ${STATUS[o.status] ? STATUS[o.status].cls : 'new'}">${STATUS[o.status] ? STATUS[o.status].label : o.status}</span></div>
+      <div><b>${esc(o.receiver_name || '')}</b> · <span class="muted">${esc(o.receiver_phone || '')}</span></div>
+      <div class="muted" style="font-size:12px">${esc(o.gov_name || '')} · ${esc(o.receiver_address || '')}</div>
+      <div class="muted" style="font-size:12px">تحصيل: ${money(num(o.cod_amount) || 0)} · شحن: ${money(o.delivery_fee)} · ${dateText(o.created_at)}</div>
+    </div>`).join('') : '<p class="muted" style="margin:0">مفيش شحنات لسه.</p>'}
+  </div>
+  ${supportNote()}`;
+}
+
+function wireMerchant() {
+  const lo = document.getElementById('btn-logout-m');
+  if (lo) lo.onclick = () => {
+    state.account = null; state.role = null;
+    try { localStorage.removeItem('tawseel.account'); } catch (e) {}
+    render();
+  };
+  const sel = document.getElementById('m-gov');
+  if (sel) sel.onchange = () => { state.draft.gov = sel.value; render(); };
+  const bindT = (id, key) => { const el = document.getElementById(id); if (el) el.oninput = () => { state.draft[key] = el.value; }; };
+  bindT('m-rname', 'rname'); bindT('m-rphone', 'rphone'); bindT('m-raddr', 'raddr'); bindT('m-parcel', 'parcel'); bindT('m-cod', 'cod');
+  const b = document.getElementById('btn-merchant-ship');
+  if (b) b.onclick = () => submitMerchant();
+}
+
+async function submitMerchant() {
+  if (state.busy) return;
+  const me = state.account;
+  const gov = state.draft.gov || '';
+  const rname = (state.draft.rname || '').trim();
+  const rphone = (state.draft.rphone || '').trim();
+  const raddr = (state.draft.raddr || '').trim();
+  const parcel = (state.draft.parcel || '').trim();
+  if (!gov || !rname || !rphone || !raddr || !parcel) { state.error = 'كمّل بيانات الشحنة.'; render(); return; }
+  state.busy = true; state.error = '';
+  const fee = CONFIG.govPrices[gov];
+  const cod = (state.draft.cod || '').trim() ? Number(state.draft.cod) : null;
+  const payload = {
+    customer_id: null, merchant_id: me.id,
+    customer_name: me.name, customer_phone: me.phone,
+    address_text: raddr, notes: null,
+    restaurant_id: 'gov', restaurant_name: 'شحن تاجر',
+    pickup_lat: CONFIG.pickupDefault.lat, pickup_lng: CONFIG.pickupDefault.lng,
+    drop_lat: null, drop_lng: null, items: [], items_total: 0,
+    delivery_fee: fee, zone_name: null, total: fee,
+    request_text: parcel, shop_name: null, payment_method: 'cod',
+    eta_min: null, eta_max: null, order_type: 'gov', gov_name: gov,
+    receiver_name: rname, receiver_phone: rphone, receiver_address: raddr, parcel_desc: parcel,
+    cod_amount: cod, driver_id: null, driver_name: null, customer_picked: false, status: 'new'
+  };
+  try {
+    const created = await API.createOrder(payload);
+    state.placedOrder = created;
+    state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '', gov: '', rname: '', rphone: '', raddr: '', parcel: '', cod: '' };
+    state.busy = false;
+    await refreshNow();
+  } catch (e) {
+    state.busy = false;
+    state.error = 'الشحنة مروحتش. جرّب تاني.';
+    render();
+  }
+}
+
+function dateText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const day = String(d.getDate()).padStart(2, '0');
+  const mon = String(d.getMonth() + 1).padStart(2, '0');
+  return day + '/' + mon + ' — ' + clockText(d);
+}
+function clockText(d) {
+  let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, '0');
+  const ap = h >= 12 ? 'م' : 'ص'; h = h % 12 || 12;
+  return h + ':' + m + ' ' + ap;
+}
+
 function customerHTML() {
   if (state.view === 'place') return placeHTML();
   if (state.view === 'checkout') return checkoutHTML();
@@ -429,6 +577,7 @@ function customerHTML() {
   const c = cartCount();
   return `${appbar(state.account && state.account.role === 'customer' ? 'أهلاً ' + state.account.name : '')}
   ${myOrdersHTML()}
+  ${branchesHTML()}
   <div class="driver-chips" style="margin-bottom:12px">
     <button data-mode="custom" class="${state.mode === 'custom' ? 'on' : ''}">اطلب اللي محتاجه</button>
     <button data-mode="menu" class="${state.mode === 'menu' ? 'on' : ''}">من المطاعم</button>
@@ -694,6 +843,136 @@ function doneHTML() {
   <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
 }
 
+function deadlineMs(o) {
+  if (!o || !o.created_at || !o.eta_max) return null;
+  return new Date(o.created_at).getTime() + num(o.eta_max) * 60000;
+}
+function isDelayed(o) {
+  const d = deadlineMs(o);
+  if (!d) return false;
+  if (o.status === 'delivered' || o.status === 'canceled') return false;
+  return Date.now() > d;
+}
+const CANCEL_REASONS = ['العميل طلب الإلغاء','مفيش طيار متاح','العنوان غلط','الطلب اتكرر','حاجة تانية'];
+
+function cancelBox(o) {
+  if (String(state.cancelFor) !== String(o.id)) return '';
+  return `<div class="notice">
+    <div class="field"><label>سبب الإلغاء</label>
+      <select id="cx-reason">${CANCEL_REASONS.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>
+    </div>
+    <div class="field"><label>ملاحظة (اختياري)</label><input id="cx-note" placeholder="تفاصيل إضافية"></div>
+    <div class="row" style="gap:8px">
+      <button class="btn btn-primary btn-sm" data-cancel-confirm="${o.id}">تأكيد الإلغاء</button>
+      <button class="btn btn-ghost btn-sm" data-cancel-abort="${o.id}">رجوع</button>
+    </div>
+  </div>`;
+}
+
+function cardLine(o) {
+  const name = o.receiver_name || o.customer_name || '';
+  const phone = o.receiver_phone || o.customer_phone || '';
+  const amount = num(o.cod_amount) || num(o.total) || num(o.delivery_fee) || 0;
+  return `<div class="muted" style="font-size:12px;margin-top:4px">${dateText(o.created_at)} · ${esc(name)} · ${esc(phone)} · ${money(amount)}</div>`;
+}
+
+function stepsHTML(status) {
+  const order = ['new', 'assigned', 'picked', 'delivered'];
+  const idx = status === 'waiting' ? 0 : order.indexOf(status);
+  return `<div class="steps">${order.map((s, i) =>
+    `<div class="${i <= idx ? 'on' : ''}"><div class="bar"></div>${STATUS[s].label}</div>`).join('')}</div>`;
+}
+
+function stageRows(o) {
+  const rows = [
+    ['اتعمل', o.created_at],
+    ['مع طيار', o.assigned_at],
+    ['في الطريق', o.picked_at],
+    ['اتسلّم', o.delivered_at]
+  ];
+  return rows.map(([label, ts]) => `<div class="item"><span>${label}</span><b>${ts ? dateText(ts) : '—'}</b></div>`).join('');
+}
+
+function waLink(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const intl = digits.startsWith('0') ? '20' + digits.slice(1) : digits;
+  return 'https://wa.me/' + intl;
+}
+
+function trackHTML() {
+  const o = state.placedOrder;
+  if (!o) { state.view = 'home'; return customerHTML(); }
+  const delayed = isDelayed(o);
+  return `${appbar('حالة الأوردر')}
+  <div class="card">
+    <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status] ? STATUS[o.status].cls : 'new'}">${STATUS[o.status] ? STATUS[o.status].label : o.status}</span></div>
+    ${cardLine(o)}
+    ${stepsHTML(o.status)}
+    ${(o.driver_name && (o.status === 'assigned' || o.status === 'picked')) ? `<div class="notice ok">تم تعيين طيار: <b>${esc(o.driver_name)}</b> — في السكة عليك.</div>` : ''}
+    ${o.status === 'canceled' ? `<div class="error">الأوردر اتلغي${o.cancel_reason ? ' — السبب: ' + esc(o.cancel_reason) : ''}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
+    ${delayed ? `<div class="error">الأوردر اتأخر عن الوقت المتوقع (${etaClock(o)}). لو محتاج مساعدة كلم الدعم على طول.</div>` : ''}
+    <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+      ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">كلم الدعم</a>` : ''}
+      ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${waLink(state.supportPhone)}">واتساب الدعم</a>` : ''}
+    </div>
+  </div>
+  <div class="card">
+    <h2>مراحل الأوردر</h2>
+    ${stageRows(o)}
+    ${o.canceled_at ? `<div class="item"><span>اتلغي</span><b>${dateText(o.canceled_at)}</b></div>` : ''}
+  </div>
+  <div class="card">
+    <h2>عندي مشكلة</h2>
+    <p class="muted" style="margin-top:-4px">اكتب المشكلة وهنسجلها للشركة برقم شكوى.</p>
+    <div class="field"><textarea id="cmp-body" placeholder="مثال: الطيار اتأخر أو الأوردر ناقص"></textarea></div>
+    <button class="btn btn-soft btn-sm" id="btn-cmp">ابعت الشكوى</button>
+    ${state.complaintSent ? `<div class="notice ok">شكوتك اتسجلت — رقم الشكوى <b>#${state.complaintSent}</b>. الشركة هتراجعها.</div>` : ''}
+  </div>
+  ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
+  <div class="card">
+    ${o.request_text
+      ? `<div class="item"><span>قيمة الطلب</span><b class="muted">تتأكد من الشركة</b></div>`
+      : `<div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>`}
+    <div class="item"><span>التوصيل${o.zone_name ? ' — ' + esc(o.zone_name) : ''}</span><b>${money(o.delivery_fee)}</b></div>
+    <div class="item"><span>الإجمالي</span><b class="total">${money(num(o.total) || num(o.delivery_fee) || 0)}</b></div>
+    <div class="item"><span>طريقة الدفع</span><b>${esc(payText(o))}</b></div>
+  </div>
+  <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
+}
+
+function doneHTML() {
+  const o = state.placedOrder;
+  if (!o) { state.view = 'home'; return customerHTML(); }
+  return `${appbar('تم الأوردر')}
+  <div class="card ok-box">
+    <div class="muted">رقم الأوردر</div>
+    <div class="big">${ordNo(o.id)}</div>
+    <p class="muted">استلمناه وهيظهر في لوحة التوزيع حالاً.</p>
+    <button class="btn btn-primary btn-block" id="btn-track">تابع حالة الأوردر</button>
+  </div>
+  ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}
+  <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
+}
+
+function deadlineMs(o) {
+  if (!o || !o.created_at || !o.eta_max) return null;
+  return new Date(o.created_at).getTime() + num(o.eta_max) * 60000;
+}
+function isDelayed(o) {
+  const d = deadlineMs(o);
+  if (!d) return false;
+  if (o.status === 'delivered' || o.status === 'canceled') return false;
+  return Date.now() > d;
+}
+function cardLine(o) {
+  const name = o.receiver_name || o.customer_name || '';
+  const phone = o.receiver_phone || o.customer_phone || '';
+  const amount = num(o.cod_amount) || num(o.total) || num(o.delivery_fee) || 0;
+  return `<div class="muted" style="font-size:12px;margin-top:4px">${dateText(o.created_at)} · ${esc(name)} · ${esc(phone)} · ${money(amount)}</div>`;
+}
+
 function stepsHTML(status) {
   const order = ['new', 'assigned', 'picked', 'delivered'];
   const idx = status === 'waiting' ? 0 : order.indexOf(status);
@@ -735,29 +1014,50 @@ function dashHTML() {
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
     <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
     <button data-dashtab="gov" class="${state.dashTab === 'gov' ? 'on' : ''}">المحافظات</button>
+    <button data-dashtab="complaints" class="${state.dashTab === 'complaints' ? 'on' : ''}">الشكاوى${state.complaints.filter((c) => c.status !== 'resolved').length ? ' (' + state.complaints.filter((c) => c.status !== 'resolved').length + ')' : ''}</button>
     <button data-dashtab="notifs" class="${state.dashTab === 'notifs' ? 'on' : ''}">🔔 الإشعارات</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : settingsPanel())))))}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : (state.dashTab === 'complaints' ? complaintsPanel() : settingsPanel()))))))}`;
 }
 
 function ordersPanel() {
   if (!state.orders.length) return `<div class="card empty">مفيش أوردرات لسه. اعمل أوردر من صفحة العميل.</div>`;
-  const localOrders = state.orders.filter((o) => (o.order_type || 'local') !== 'gov');
+  const inRange = (o) => {
+    if (state.logQ && String(o.id) !== String(state.logQ).replace(/[^0-9]/g, '')) return false;
+    if (state.logFrom) { const d = new Date(o.created_at); if (d < new Date(state.logFrom + 'T00:00:00')) return false; }
+    if (state.logTo) { const d = new Date(o.created_at); if (d > new Date(state.logTo + 'T23:59:59')) return false; }
+    return true;
+  };
+  const localOrders = state.orders.filter((o) => (o.order_type || 'local') !== 'gov').filter(inRange);
   const queue = localOrders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
   const shown = queue.concat(localOrders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
   const queueNote = queue.length
     ? `<div class="notice">طابور الانتظار: ${queue.length} أوردر مستني طيار — أول ما طيار يفضى بيتعيّن له الأقدم أوتوماتيك.</div>`
     : '';
-  return queueNote + shown.map((o) => {
+  const filterBar = `<div class="card">
+    <h2>سجل الأوردرات</h2>
+    <div class="search-wrap">
+      <input id="log-q" value="${esc(state.logQ)}" placeholder="ابحث برقم الأوردر">
+      <button class="btn btn-soft btn-sm" id="btn-log-q">بحث</button>
+    </div>
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <input id="log-from" type="date" value="${esc(state.logFrom)}" style="flex:1">
+      <input id="log-to" type="date" value="${esc(state.logTo)}" style="flex:1">
+      <button class="btn btn-ghost btn-sm" id="btn-log-clear">مسح</button>
+    </div>
+  </div>`;
+  return filterBar + queueNote + shown.map((o) => {
     const s = STATUS[o.status] || STATUS.new;
     const items = (o.items || []).map((i) => `${esc(i.name)} × ${i.qty}`).join('، ');
     return `<div class="order">
       <div class="head">
         <span class="num">${ordNo(o.id)}</span>
-        <span class="chip ${s.cls}">${s.label}${o.status === 'waiting' ? ' — دور ' + (queue.findIndex((q) => q.id === o.id) + 1) : ''}</span>
+        <span class="chip ${s.cls}">${s.label}${o.status === 'waiting' ? ' — دور ' + (queue.findIndex((q) => q.id === o.id) + 1) : ''}${isDelayed(o) ? ' · متأخر' : ''}</span>
       </div>
+      ${cardLine(o)}
+      ${o.status === 'canceled' ? `<div class="error">اتلغي — ${esc(o.cancel_reason || '')}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
       ${o.customer_picked ? `<div class="muted" style="font-size:12px">العميل اختار الطيار: <b>${esc(o.driver_name || '')}</b></div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : `<ul><li>${items}</li></ul>`}
@@ -784,6 +1084,7 @@ function ordersPanel() {
              <button class="btn btn-ghost btn-sm" data-reassign="${o.id}">تغيير الطيار</button>`}
       </div>
       ${state.openMap && state.openMap[o.id] ? `<div class="map-tools"><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${dirsUrl(o)}">افتح الاتجاهات</a></div>` : ''}
+      ${(o.status !== 'delivered' && o.status !== 'canceled') ? `<div class="row" style="margin-top:8px"><button class="btn btn-ghost btn-sm" data-cancel-open="${o.id}">إلغاء الأوردر</button></div>${cancelBox(o)}` : ''}
     </div>`;
   }).join('');
 }
@@ -867,6 +1168,18 @@ function notifsPanel() {
 
 const GOV_STATUS = { new: 'جديد', assigned: 'مع مندوب المحافظات', picked: 'في الطريق', delivered: 'اتسلّم' };
 
+function complaintsPanel() {
+  if (!state.complaints.length) return `<div class="card empty">مفيش شكاوى لسه.</div>`;
+  return state.complaints.map((c) => `<div class="order">
+    <div class="head"><span class="num">شكوى #${c.id}</span>
+      <span class="chip ${c.status === 'resolved' ? 'delivered' : 'new'}">${c.status === 'resolved' ? 'اتحلت' : 'مفتوحة'}</span></div>
+    <div><b>${esc(c.customer_name || '')}</b> · <span class="muted">${esc(c.customer_phone || '')}</span></div>
+    <div class="req">${esc(c.body || '')}</div>
+    <div class="muted" style="font-size:12px">${c.order_id ? 'أوردر ' + ordNo(c.order_id) + ' · ' : ''}${dateText(c.created_at)}</div>
+    ${c.status !== 'resolved' ? `<button class="btn btn-soft btn-sm" data-cmp-done="${c.id}" style="margin-top:8px">اتحلت</button>` : ''}
+  </div>`).join('');
+}
+
 function govPanel() {
   const list = state.orders.filter((o) => o.order_type === 'gov').sort((a, b) => b.id - a.id);
   const couriers = state.drivers.filter((d) => (d.kind || 'driver') === 'courier');
@@ -874,8 +1187,12 @@ function govPanel() {
   return list.map((o) => `<div class="order">
     <div class="head">
       <span class="num">${ordNo(o.id)}</span>
-      <span class="chip ${o.status === 'delivered' ? 'delivered' : (o.status === 'picked' ? 'picked' : (o.status === 'assigned' ? 'assigned' : 'new'))}">${GOV_STATUS[o.status] || GOV_STATUS.new}</span>
+      <span class="chip ${o.status === 'delivered' ? 'delivered' : (o.status === 'picked' ? 'picked' : (o.status === 'assigned' ? 'assigned' : 'new'))}">${GOV_STATUS[o.status] || GOV_STATUS.new}${isDelayed(o) ? ' · متأخر' : ''}</span>
     </div>
+    ${cardLine(o)}
+    ${o.merchant_id ? `<div class="muted" style="font-size:12px">من تاجر: <b>${esc(o.customer_name || '')}</b></div>` : ''}
+    ${o.cod_amount ? `<div class="muted" style="font-size:12px">تحصيل من المستلم: <b>${money(o.cod_amount)}</b></div>` : ''}
+    ${o.status === 'canceled' ? `<div class="error">اتلغي — ${esc(o.cancel_reason || '')}</div>` : ''}
     <div><b>${esc(o.receiver_name || '')}</b> · <span class="muted">${esc(o.receiver_phone || '')}</span></div>
     <div class="muted" style="font-size:12px">من: ${esc(o.customer_name || '')} · ${esc(o.customer_phone || '')}</div>
     <div class="req"><b>المحافظة</b>${esc(o.gov_name || '')}</div>
@@ -893,7 +1210,9 @@ function govPanel() {
     </div>
     <div class="row" style="margin-top:8px">
       ${o.status !== 'picked' && o.status !== 'delivered' && o.driver_id ? `<button class="btn btn-soft btn-sm" data-gov-pick="${o.id}">استلم الشحنة</button>` : ''}
-      ${o.status !== 'delivered' ? `<button class="btn btn-primary btn-sm" data-gov-done="${o.id}">اتسلّمت</button>` : ''}
+      ${o.status !== 'delivered' && o.status !== 'canceled' ? `<button class="btn btn-primary btn-sm" data-gov-done="${o.id}">اتسلّمت</button>
+      <button class="btn btn-ghost btn-sm" data-cancel-open="${o.id}">إلغاء</button>` : ''}
+      ${cancelBox(o)}
     </div>
   </div>`).join('');
 }
@@ -1002,6 +1321,8 @@ function driverHTML() {
         <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      ${cardLine(o)}
+      ${isDelayed(o) ? `<div class="error">متأخر عن الوقت المتوقع (${etaClock(o)})</div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : ''}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
@@ -1017,6 +1338,7 @@ function driverHTML() {
       <div class="row" style="margin-top:10px">
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
+        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-cancel-open="${o.id}" style="margin-top:8px">مش هقدر أستلم — إلغاء</button>${cancelBox(o)}` : ''}
       </div>
       <div class="muted" style="margin-top:6px">${o.request_text ? 'قيمة الطلب تتأكد من الشركة — ' : 'إجمالي التحصيل: <b>' + money(o.total) + '</b> — '}${esc(payText(o))}</div>
     </div>`).join('')}
@@ -1041,6 +1363,11 @@ function roleHTML() {
     <span style="flex:1"><b>أنا طيار</b><small>استلم الأوردرات وسلّمها</small></span>
     <span class="muted">›</span>
   </button>
+  <button class="place" data-role="merchant">
+    <span class="icon">🏪</span>
+    <span style="flex:1"><b>أنا تاجر</b><small>ابعت شحنات لمحافظات وتابعها</small></span>
+    <span class="muted">›</span>
+  </button>
   <div class="footer-note">الحساب بيتخزن في قاعدة البيانات وبيظهر في لوحة الشركة.</div>`;
 }
 
@@ -1053,8 +1380,9 @@ function wireRole() {
 function authHTML() {
   const login = state.authMode === 'login';
   const isDriver = state.role === 'driver';
-  const who = isDriver ? 'الطيار' : 'العميل';
-  return `${appbar('تطبيق ' + (isDriver ? 'الطيار' : 'العميل'))}
+  const isMerchant = state.role === 'merchant';
+  const who = isMerchant ? 'التاجر' : (isDriver ? 'الطيار' : 'العميل');
+  return `${appbar('تطبيق ' + who)}
   <div class="driver-chips" style="margin-bottom:12px">
     <button data-auth="login" class="${login ? 'on' : ''}">دخول</button>
     <button data-auth="signup" class="${login ? '' : 'on'}">إنشاء حساب ${who}</button>
@@ -1097,12 +1425,15 @@ function wireAuth() {
     const nameEl = $('#a-name');
     const name = nameEl ? (nameEl.value || '').trim() : '';
     const isDriver = state.role === 'driver';
+    const isMerchant = state.role === 'merchant';
     if (!phone || !pass || (state.authMode === 'signup' && !name)) { state.authError = 'كمّل البيانات كلها الأول.'; render(); return; }
     btn.disabled = true;
     try {
       const api = isDriver
         ? { find: API.findDriverByPhone.bind(API), create: API.createDriver.bind(API) }
-        : { find: API.findCustomerByPhone.bind(API), create: API.createCustomer.bind(API) };
+        : (isMerchant
+          ? { find: API.findMerchantByPhone.bind(API), create: API.createMerchant.bind(API) }
+          : { find: API.findCustomerByPhone.bind(API), create: API.createCustomer.bind(API) });
       let rec;
       if (state.authMode === 'signup') {
         const existing = await api.find(phone);
@@ -1116,7 +1447,8 @@ function wireAuth() {
       state.account = account;
       persistAccount(account);
       state.authError = '';
-      if (isDriver) { state.driver = rec; persistDriver(rec); state.route = 'driver'; }
+      if (isMerchant) { state.route = 'merchant'; }
+      else if (isDriver) { state.driver = rec; persistDriver(rec); state.route = 'driver'; }
       else {
         state.route = 'customer';
         state.view = 'home';
@@ -1130,6 +1462,18 @@ function wireAuth() {
       render();
     }
   };
+}
+
+function branchesHTML() {
+  return `<div class="card">
+    <h2>فروعنا</h2>
+    <div class="item"><span>${esc(CONFIG.branch.name)}</span><b>${esc(CONFIG.branch.hours)}</b></div>
+    <div class="muted" style="font-size:12px">${esc(CONFIG.branch.address)}</div>
+    <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+      ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">اتصل بالفرع</a>` : ''}
+      <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(CONFIG.branch.mapUrl)}">افتح على الخريطة</a>
+    </div>
+  </div>`;
 }
 
 function myOrdersHTML() {
@@ -1186,6 +1530,24 @@ function wire() {
       try { localStorage.removeItem('tawseel.account'); } catch (e) {}
       render();
     };
+    const cmpBtn = document.getElementById('btn-cmp');
+    if (cmpBtn) cmpBtn.onclick = async () => {
+      const body = (document.getElementById('cmp-body').value || '').trim();
+      if (!body) return;
+      cmpBtn.disabled = true;
+      try {
+        const o = state.placedOrder || {};
+        const c = await API.createComplaint({
+          order_id: o.id || null,
+          customer_name: (state.account && state.account.name) || o.customer_name || null,
+          customer_phone: (state.account && state.account.phone) || o.customer_phone || null,
+          body: body, status: 'open'
+        });
+        state.complaintSent = c ? c.id : null;
+        state.complaints = await API.listComplaints();
+        render();
+      } catch (e) { cmpBtn.disabled = false; }
+    };
     document.querySelectorAll('[data-track]').forEach((b) => {
       b.onclick = () => {
         const o = state.orders.find((x) => String(x.id) === String(b.dataset.track));
@@ -1208,6 +1570,7 @@ function wire() {
   }
   if (state.route === 'dash') wireDash();
   if (state.route === 'driver') { if (state.driver) wireDriver(); else wireAuth(); }
+  if (state.route === 'merchant') { if (state.account && state.account.role === 'merchant') wireMerchant(); else wireAuth(); }
 }
 
 /* ---------- صفحة العميل ---------- */
@@ -1414,6 +1777,41 @@ function wireDash() {
   if (snd) snd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const tst = document.getElementById('btn-test-sound');
   if (tst) tst.onclick = () => { Sfx.unlock(); Sfx.honk(); };
+  document.querySelectorAll('[data-cancel-open]').forEach((b) => {
+    b.onclick = () => { state.cancelFor = b.dataset.cancelOpen; render(); };
+  });
+  document.querySelectorAll('[data-cancel-abort]').forEach((b) => {
+    b.onclick = () => { state.cancelFor = null; render(); };
+  });
+  document.querySelectorAll('[data-cancel-confirm]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.cancelConfirm;
+      const rs = document.getElementById('cx-reason');
+      const nt = document.getElementById('cx-note');
+      const reason = rs ? rs.value : 'حاجة تانية';
+      const note = nt ? (nt.value || '').trim() : '';
+      b.disabled = true;
+      try {
+        await API.patchOrder(id, { status: 'canceled', canceled_at: new Date().toISOString(), cancel_reason: reason, cancel_note: note || null });
+        state.cancelFor = null;
+        await refreshNow();
+      } catch (e) { b.disabled = false; }
+    };
+  });
+  const lq = document.getElementById('btn-log-q');
+  if (lq) lq.onclick = () => { const el = document.getElementById('log-q'); state.logQ = el ? el.value.trim() : ''; render(); };
+  const lf = document.getElementById('log-from');
+  if (lf) lf.onchange = () => { state.logFrom = lf.value; render(); };
+  const lt = document.getElementById('log-to');
+  if (lt) lt.onchange = () => { state.logTo = lt.value; render(); };
+  const lc = document.getElementById('btn-log-clear');
+  if (lc) lc.onclick = () => { state.logQ = ''; state.logFrom = ''; state.logTo = ''; render(); };
+  document.querySelectorAll('[data-cmp-done]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await API.patchComplaint(b.dataset.cmpDone, { status: 'resolved' }); await refreshNow(); } catch (e) { b.disabled = false; }
+    };
+  });
   document.querySelectorAll('[data-courier-assign]').forEach((b) => {
     b.onclick = async () => {
       const id = b.dataset.courierAssign;
@@ -1422,14 +1820,14 @@ function wireDash() {
       if (!did) return;
       const d = state.drivers.find((x) => String(x.id) === String(did));
       b.disabled = true;
-      try { await API.patchOrder(id, { driver_id: String(did), driver_name: d ? d.name : null, status: 'assigned' }); await refreshNow(); } catch (e) { b.disabled = false; }
+      try { await API.patchOrder(id, { driver_id: String(did), driver_name: d ? d.name : null, status: 'assigned', assigned_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; }
     };
   });
   document.querySelectorAll('[data-gov-pick]').forEach((b) => {
-    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govPick, { status: 'picked' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govPick, { status: 'picked', picked_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; } };
   });
   document.querySelectorAll('[data-gov-done]').forEach((b) => {
-    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govDone, { status: 'delivered' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govDone, { status: 'delivered', delivered_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; } };
   });
   const en = document.getElementById('btn-enable-notif');
   if (en) en.onclick = async () => {
@@ -1608,11 +2006,30 @@ function wireDriver() {
     L.marker([o.drop_lat, o.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('التسليم: ' + o.customer_name);
     map.fitBounds([[o.pickup_lat, o.pickup_lng], [o.drop_lat, o.drop_lng]], { padding: [30, 30] });
   });
+  document.querySelectorAll('[data-cancel-open]').forEach((b) => {
+    b.onclick = () => { state.cancelFor = b.dataset.cancelOpen; render(); };
+  });
+  document.querySelectorAll('[data-cancel-abort]').forEach((b) => {
+    b.onclick = () => { state.cancelFor = null; render(); };
+  });
+  document.querySelectorAll('[data-cancel-confirm]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.cancelConfirm;
+      const rs = document.getElementById('cx-reason');
+      const nt = document.getElementById('cx-note');
+      b.disabled = true;
+      try {
+        await API.patchOrder(id, { status: 'canceled', canceled_at: new Date().toISOString(), cancel_reason: rs ? rs.value : 'حاجة تانية', cancel_note: nt && nt.value.trim() ? nt.value.trim() : null });
+        state.cancelFor = null;
+        await refreshNow();
+      } catch (e) { b.disabled = false; }
+    };
+  });
   document.querySelectorAll('[data-pickup]').forEach((b) => {
-    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.pickup, { status: 'picked' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.pickup, { status: 'picked', picked_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; } };
   });
   document.querySelectorAll('[data-delivered]').forEach((b) => {
-    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.delivered, { status: 'delivered' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.delivered, { status: 'delivered', delivered_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; } };
   });
 }
 
@@ -1650,6 +2067,8 @@ async function refreshNow() {
   try {
     state.drivers = await API.listDrivers();
     state.customers = await API.listCustomers();
+    state.merchants = await API.listMerchants();
+    state.complaints = await API.listComplaints();
   } catch (e) {}
   render();
 }
@@ -1701,7 +2120,9 @@ async function init() {
     state.locked = state.appMode === 'company' && !unlocked(state.appMode);
   }
   try {
-    const [orders, zones, settings, drivers, customers] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers()]);
+    const [orders, zones, settings, drivers, customers, merchants, complaints] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers(), API.listMerchants(), API.listComplaints()]);
+    state.merchants = merchants || [];
+    state.complaints = complaints || [];
     state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
@@ -1709,6 +2130,7 @@ async function init() {
     if (state.appMode === 'driver') state.driver = restoreDriver();
     if (state.appMode === 'app') {
       state.account = restoreAccount();
+      if (state.account && state.account.role === 'merchant') state.route = 'merchant';
       if (state.account) {
         state.role = state.account.role;
         if (state.account.role === 'driver') { state.driver = state.account; state.route = 'driver'; }
