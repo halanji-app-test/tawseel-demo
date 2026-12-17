@@ -2811,7 +2811,10 @@ async function init() {
       }
     }
     const storeParam = (new URLSearchParams(location.search).get('store') || '').trim();
-    if (storeParam && state.appMode === 'app') {
+    if (storeParam) {
+      if (!state.appMode) state.appMode = 'app';
+      if (!state.account) state.account = restoreAccount();
+      if (state.account) state.role = state.account.role;
       state.route = 'customer';
       state.guest = !state.account;
       state.storeMerchantId = storeParam;
