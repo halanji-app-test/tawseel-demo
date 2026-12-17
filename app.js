@@ -1583,7 +1583,6 @@ function trackHTML() {
     ${stepsHTML(o.status)}
     ${(o.driver_name && (o.status === 'assigned' || o.status === 'picked')) ? `<div class="notice ok">تم تعيين طيار: <b>${esc(o.driver_name)}</b> — في السكة عليك.</div>` : ''}
     ${o.status === 'canceled' ? `<div class="error">الأوردر اتلغي${o.cancel_reason ? ' — السبب: ' + esc(o.cancel_reason) : ''}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
-    ${(o.status === 'waiting' && o.rejected_by) ? `<div class="notice">المندوب ${esc(o.rejected_by)} مش قادر يستلم الأوردر — بندور لك على مندوب تاني دلوقتي، والأوردر زي ما هو مش ملغي.</div>` : ''}
     ${((o.status === 'assigned' || o.status === 'picked') && o.rejected_by && o.driver_name && o.driver_name !== o.rejected_by) ? `<div class="notice ok">المندوب السابق ${esc(o.rejected_by)} اعتذر، والأوردر بقى مع ${esc(o.driver_name)}.</div>` : ''}
     ${delayed ? `<div class="error">الأوردر اتأخر عن الوقت المتوقع (${etaClock(o)}). لو محتاج مساعدة كلم الدعم على طول.</div>` : ''}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
@@ -1762,7 +1761,6 @@ function ordersPanel() {
       ${o.status === 'canceled' ? `<div class="error">اتلغي — ${esc(o.cancel_reason || '')}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
       ${o.customer_picked ? `<div class="muted" style="font-size:12px">العميل اختار الطيار: <b>${esc(o.driver_name || '')}</b></div>` : ''}
-      ${(o.status === 'waiting' && o.rejected_by) ? `<div class="notice">مرفوض من ${esc(o.rejected_by)}${o.reject_reason ? ' — السبب: ' + esc(o.reject_reason) : ''} — رجع الطابور ومستني طيار تاني.</div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : `<ul><li>${items}</li></ul>`}
       <div class="path">
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
@@ -3145,9 +3143,8 @@ async function autoAssignOnce() {
     if (!free.length) return false;
     let changed = false;
     for (const o of waiting) {
-      const idx = free.findIndex((x) => String(x.name) !== String(o.rejected_by || ''));
-      if (idx < 0) break;
-      const d = free.splice(idx, 1)[0];
+      const d = free.shift();
+      if (!d) break;
       if (await API.assignIfWaiting(o.id, d)) changed = true;
     }
     return changed;
