@@ -1005,4 +1005,39 @@ async function init() {
   setInterval(poll, 4000);
 }
 
-document.addEventListener('DOMContentLoaded', init);
+/* حالة ضغط بتبان بالعين باللمس: بتفضل ظاهرة ١٨٠ مللي بعد رفع الصباع */
+function pressify() {
+  const SEL = 'button, .btn, .place, a.btn';
+  const HOLD = 180;
+  const press = (el) => {
+    if (!el || el.disabled) return;
+    el.classList.add('is-pressed');
+    clearTimeout(el.__pressT);
+    el.__pressT = setTimeout(() => el.classList.remove('is-pressed'), HOLD);
+  };
+  const release = (el) => {
+    if (!el) return;
+    clearTimeout(el.__pressT);
+    el.__pressT = setTimeout(() => el.classList.remove('is-pressed'), HOLD);
+  };
+  document.addEventListener('touchstart', (e) => {
+    const el = e.target.closest && e.target.closest(SEL);
+    press(el);
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    const el = e.target.closest && e.target.closest(SEL);
+    release(el);
+  }, { passive: true });
+  document.addEventListener('touchcancel', (e) => {
+    const el = e.target.closest && e.target.closest(SEL);
+    if (el) { clearTimeout(el.__pressT); el.classList.remove('is-pressed'); }
+  }, { passive: true });
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') press(e.target.closest && e.target.closest(SEL));
+  });
+  document.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse') release(e.target.closest && e.target.closest(SEL));
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => { pressify(); init(); });
