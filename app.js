@@ -203,6 +203,9 @@ const API = {
   createMerchant(m) {
     return this.req('merchants', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(m) }).then((r) => r && r[0]);
   },
+  listCompanies() {
+    return this.req('companies?select=*&order=id.asc');
+  },
   listMerchants() {
     return this.req('merchants?select=id,name,phone&order=id.asc');
   },
@@ -237,7 +240,7 @@ const API = {
     return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
       method: 'PATCH',
       headers: this.headers({ 'Prefer': 'return=representation' }),
-      body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString() })
+      body: JSON.stringify({ driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null })
     }).then((r) => !!(r && r.length));
   },
   patchDriver(id, patch) {
@@ -297,6 +300,7 @@ const state = {
   role: null,            // customer | driver
   customers: [],
   merchants: [],
+  companies: [],
   complaints: [],
   ratings: [],
   cancelFor: null,
@@ -1062,12 +1066,13 @@ function dashHTML() {
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
     <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
     <button data-dashtab="gov" class="${state.dashTab === 'gov' ? 'on' : ''}">المحافظات</button>
+    <button data-dashtab="companies" class="${state.dashTab === 'companies' ? 'on' : ''}">الشركات</button>
     <button data-dashtab="complaints" class="${state.dashTab === 'complaints' ? 'on' : ''}">الشكاوى${state.complaints.filter((c) => c.status !== 'resolved').length ? ' (' + state.complaints.filter((c) => c.status !== 'resolved').length + ')' : ''}</button>
     <button data-dashtab="notifs" class="${state.dashTab === 'notifs' ? 'on' : ''}">🔔 الإشعارات</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : (state.dashTab === 'complaints' ? complaintsPanel() : settingsPanel()))))))}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : (state.dashTab === 'complaints' ? complaintsPanel() : (state.dashTab === 'companies' ? companiesPanel() : settingsPanel())))))))}`;
 }
 
 function ordersPanel() {
@@ -1215,6 +1220,38 @@ function notifsPanel() {
 }
 
 const GOV_STATUS = { new: 'جديد', assigned: 'مع مندوب المحافظات', picked: 'في الطريق', delivered: 'اتسلّم' };
+
+function companiesPanel() {
+  if (!state.companies.length) return `<div class="card empty">مفيش شركات مسجلة لسه.</div>`;
+  return state.companies.map((c) => {
+    const drv = state.drivers.filter((d) => String(d.company_id) === String(c.id));
+    const ids = drv.map((d) => String(d.id));
+    const ords = state.orders.filter((o) => (o.company_id && String(o.company_id) === String(c.id)) || (o.driver_id && ids.indexOf(String(o.driver_id)) >= 0));
+    const done = ords.filter((o) => o.status === 'delivered');
+    const cash = done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0);
+    const commission = done.length * (num(c.commission_per_order) || 0);
+    return `<div class="order">
+      <div class="head"><span class="num">${esc(c.name)}</span><span class="chip new">${drv.length} طيار</span></div>
+      <div class="muted" style="font-size:12px">${esc(c.gov || '')} · ${esc(c.phone || '')} · عمولة ${money(num(c.commission_per_order) || 0)} لكل أوردر</div>
+      <div class="item"><span>أوردرات الشركة</span><b>${ords.length}</b></div>
+      <div class="item"><span>اتسلّم</span><b>${done.length}</b></div>
+      <div class="item"><span>كاش محصّل</span><b>${money(cash)}</b></div>
+      <div class="item"><span>عمولة التطبيق المستحقة</span><b>${money(commission)}</b></div>
+      <div style="margin-top:8px">
+        ${drv.length ? drv.map((d) => {
+          const dOrds = state.orders.filter((o) => String(o.driver_id) === String(d.id));
+          const dDone = dOrds.filter((o) => o.status === 'delivered');
+          const dCash = dDone.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0);
+          const rt = ratingAvg('driver', d.id);
+          return `<div class="item" style="border-top:1px solid var(--line);padding-top:6px">
+            <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)} · ${dOrds.length} أوردر · ${rt != null ? '⭐ ' + rt : 'بدون تقييم'}</div></span>
+            <b>${money(dCash)}</b>
+          </div>`;
+        }).join('') : '<div class="muted" style="font-size:12px">مفيش طيارين على الشركة دي.</div>'}
+      </div>
+    </div>`;
+  }).join('');
+}
 
 function complaintsPanel() {
   if (!state.complaints.length) return `<div class="card empty">مفيش شكاوى لسه.</div>`;
@@ -1450,6 +1487,9 @@ function authHTML() {
   <div class="card">
     <h2>${login ? 'دخول ' + who : 'حساب ' + who + ' جديد'}</h2>
     ${login ? '' : `<div class="field"><label>الاسم</label><input id="a-name" placeholder="اسمك"></div>`}
+    ${(!login && isDriver && state.companies.length) ? `<div class="field"><label>الشركة</label>
+      <select id="a-company">${state.companies.filter((c) => c.gov !== 'كل المحافظات').map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+    </div>` : ''}
     <div class="field"><label>الموبايل</label><input id="a-phone" inputmode="tel" placeholder="01xxxxxxxxx"></div>
     <div class="field"><label>الباسوورد</label><input id="a-pass" type="password" placeholder="********"></div>
     <button class="btn btn-primary btn-block" id="btn-auth">${login ? 'دخول' : 'إنشاء الحساب'}</button>
@@ -1497,7 +1537,9 @@ function wireAuth() {
       if (state.authMode === 'signup') {
         const existing = await api.find(phone);
         if (existing) { state.authError = 'الرقم ده مسجل قبل كده — ادخل بيه.'; state.authMode = 'login'; render(); return; }
-        rec = await api.create({ name: name, phone: phone, password: pass });
+        const cEl = document.getElementById('a-company');
+        const extra = (isDriver && cEl) ? { company_id: Number(cEl.value) } : {};
+        rec = await api.create(Object.assign({ name: name, phone: phone, password: pass }, extra));
       } else {
         rec = await api.find(phone);
         if (!rec || rec.password !== pass) { state.authError = 'الرقم أو الباسوورد غلط.'; btn.disabled = false; render(); return; }
@@ -1792,7 +1834,10 @@ function renderDriverPicker() {
       <p class="muted" style="margin:0">حدد مكان التسليم الأول عشان تشوف الطيارين ومسافتهم منك.</p></div>`;
     return;
   }
-  const rows = state.drivers.filter((d) => (d.kind || 'driver') !== 'courier').map((d) => {
+  const localCompanyIds = state.companies.filter((c) => c.gov !== 'كل المحافظات').map((c) => String(c.id));
+  const rows = state.drivers.filter((d) => (d.kind || 'driver') !== 'courier')
+    .filter((d) => !d.company_id || !localCompanyIds.length || localCompanyIds.indexOf(String(d.company_id)) >= 0)
+    .map((d) => {
     const busy = driverBusy(d);
     const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
     return { d, busy, dist };
@@ -1865,6 +1910,7 @@ async function placeOrder() {
     eta_min: CONFIG.etaMin,
     eta_max: CONFIG.etaMax,
     driver_id: state.chosenDriver ? state.chosenDriver.id : null,
+    company_id: (() => { const d = state.chosenDriver ? driverById(state.chosenDriver.id) : null; return d ? (d.company_id || null) : null; })(),
     driver_name: state.chosenDriver ? state.chosenDriver.name : null,
     customer_picked: !!state.chosenDriver,
     status: state.chosenDriver ? 'assigned' : 'waiting'
@@ -1943,7 +1989,7 @@ function wireDash() {
       if (!did) return;
       const d = state.drivers.find((x) => String(x.id) === String(did));
       b.disabled = true;
-      try { await API.patchOrder(id, { driver_id: String(did), driver_name: d ? d.name : null, status: 'assigned', assigned_at: new Date().toISOString() }); await refreshNow(); } catch (e) { b.disabled = false; }
+      try { await API.patchOrder(id, { driver_id: String(did), driver_name: d ? d.name : null, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d ? (d.company_id || null) : null }); await refreshNow(); } catch (e) { b.disabled = false; }
     };
   });
   document.querySelectorAll('[data-gov-pick]').forEach((b) => {
@@ -2193,6 +2239,7 @@ async function refreshNow() {
     state.merchants = await API.listMerchants();
     state.complaints = await API.listComplaints();
     state.ratings = await API.listRatings();
+    state.companies = await API.listCompanies();
   } catch (e) {}
   render();
 }
@@ -2249,6 +2296,7 @@ async function init() {
     state.merchants = merchants || [];
     state.complaints = complaints || [];
     state.ratings = await API.listRatings().catch(() => []);
+    state.companies = await API.listCompanies().catch(() => []);
     state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
