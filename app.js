@@ -14,6 +14,8 @@ const CONFIG = {
   paymentLabel: 'كاش عند الاستلام',
   pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
   accessCode: '1234',
+  avgSpeedKmh: 25,          // سرعة متوسطة لتقدير وقت الوصول
+  coupons: { 'TAWSEEL10': 10, 'WELCOME15': 15 },   // كوبونات تجريبية (نسبة خصم %)
   branch: {
     name: 'فرع بورسعيد',
     address: 'المناخ — بورسعيد (العنوان النهائي بيتحدد من الشركة)',
@@ -204,6 +206,12 @@ const API = {
   listMerchants() {
     return this.req('merchants?select=id,name,phone&order=id.asc');
   },
+  listRatings() {
+    return this.req('ratings?select=*&order=id.desc&limit=500');
+  },
+  createRating(r) {
+    return this.req('ratings', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(r) }).then((x) => x && x[0]);
+  },
   listComplaints() {
     return this.req('complaints?select=*&order=id.desc&limit=200');
   },
@@ -290,7 +298,11 @@ const state = {
   customers: [],
   merchants: [],
   complaints: [],
+  ratings: [],
   cancelFor: null,
+  coupon: null,
+  rateDone: {},
+  etaTimer: null,
   complaintSent: null,
   logQ: '',
   logFrom: '',
@@ -492,6 +504,7 @@ function merchantHTML() {
     <div class="item"><span>اتسلّم</span><b>${done.length}</b></div>
     <div class="item"><span>اتحصّل (كاش)</span><b>${money(collected)}</b></div>
     <div class="item"><span>مستحق (شحنات لسه)</span><b>${money(due)}</b></div>
+    <div class="item"><span>تقييمك</span><b>${ratingAvg('merchant', me.id) != null ? '⭐ ' + ratingAvg('merchant', me.id) : 'لسه مفيش تقييم'}</b></div>
   </div>
   <div class="card">
     <h2>شحناتي</h2>
@@ -630,6 +643,10 @@ function customFormHTML() {
     <div class="field"><label>الاسم</label><input id="f-name" value="${esc(state.draft.name)}" placeholder="اسمك"></div>
     <div class="field"><label>الموبايل</label><input id="f-phone" value="${esc(state.draft.phone)}" inputmode="tel" placeholder="01xxxxxxxxx"></div>
     <div class="field"><label>العنوان (وصف المكان)</label><input id="f-address" value="${esc(state.draft.address)}" placeholder="مثال: شارع ٢٣ يوليو، عمارة ٥، الدور ٣"></div>
+    ${savedAddresses().length ? `<div class="muted" style="font-size:12px;margin-bottom:6px">عناوينك المحفوظة:</div>
+      <div class="driver-chips" style="margin-bottom:10px;flex-wrap:wrap">
+        ${savedAddresses().map((a, i) => `<button class="btn btn-ghost btn-sm" data-saved="${i}">${esc(a.address_text.slice(0, 24))}</button>`).join('')}
+      </div>` : ''}
     <div class="field"><label>ملاحظات (اختياري)</label><input id="f-notes" value="${esc(state.draft.notes)}" placeholder="أي تفاصيل تهم الطيار"></div>
   </div>
 
@@ -656,6 +673,11 @@ function customFormHTML() {
     <div class="item"><span>قيمة الطلب</span><b class="muted">تتأكد من الشركة</b></div>
     <div class="item"><span>وقت التوصيل المتوقع</span><b>${etaRange()}</b></div>
     <div class="item"><span>طريقة الدفع</span><b>${esc(CONFIG.paymentLabel)}</b></div>
+    <div class="item"><span>كوبون خصم</span><b id="cp-line">${state.coupon ? '-' + state.coupon.pct + '% (' + esc(state.coupon.code) + ')' : '—'}</b></div>
+    <div class="search-wrap" style="margin-top:8px">
+      <input id="cp-code" placeholder="كود الخصم (مثال: TAWSEEL10)">
+      <button class="btn btn-soft btn-sm" id="btn-coupon">تطبيق</button>
+    </div>
   </div>
 
   <button class="btn btn-primary btn-block" id="btn-confirm" disabled>أرسل الطلب</button>
@@ -845,6 +867,38 @@ function doneHTML() {
   <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
 }
 
+function driverById(id) {
+  return state.drivers.find((d) => String(d.id) === String(id)) || null;
+}
+function liveEtaMinutes(o) {
+  if (!o || o.drop_lat == null || o.drop_lng == null) return null;
+  const d = driverById(o.driver_id);
+  if (!d || d.lat == null || d.lon == null) return null;
+  const km = kmBetween(d.lat, d.lon, o.drop_lat, o.drop_lng);
+  const mins = Math.round((km / CONFIG.avgSpeedKmh) * 60) + 3;
+  return { km: km, mins: Math.max(3, mins) };
+}
+function savedAddresses() {
+  const me = state.account;
+  if (!me || me.role !== 'customer') return [];
+  const seen = {};
+  return state.orders
+    .filter((o) => String(o.customer_id) === String(me.id) && o.address_text && o.drop_lat != null && (o.order_type || 'local') !== 'gov')
+    .filter((o) => { if (seen[o.address_text]) return false; seen[o.address_text] = 1; return true; })
+    .slice(0, 4);
+}
+function ratingAvg(type, id) {
+  const list = state.ratings.filter((r) => r.target_type === type && (id == null || String(r.target_id) === String(id)));
+  if (!list.length) return null;
+  return Math.round((list.reduce((a, r) => a + num(r.stars), 0) / list.length) * 10) / 10;
+}
+function starsRow(type, id, key) {
+  if (state.rateDone[key]) return `<div class="muted" style="font-size:12px">تم التقييم ✓</div>`;
+  return `<div class="row" style="gap:6px;flex-wrap:wrap">
+    ${[1,2,3,4,5].map((n) => `<button class="btn btn-ghost btn-sm" data-rate="${type}:${id}:${n}:${key}">${n} ★</button>`).join('')}
+  </div>`;
+}
+
 function deadlineMs(o) {
   if (!o || !o.created_at || !o.eta_max) return null;
   return new Date(o.created_at).getTime() + num(o.eta_max) * 60000;
@@ -915,6 +969,12 @@ function trackHTML() {
     ${o.status === 'canceled' ? `<div class="error">الأوردر اتلغي${o.cancel_reason ? ' — السبب: ' + esc(o.cancel_reason) : ''}${o.cancel_note ? ' (' + esc(o.cancel_note) + ')' : ''}</div>` : ''}
     ${delayed ? `<div class="error">الأوردر اتأخر عن الوقت المتوقع (${etaClock(o)}). لو محتاج مساعدة كلم الدعم على طول.</div>` : ''}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
+    ${(() => {
+      const eta = liveEtaMinutes(o);
+      if (!eta || o.status === 'delivered' || o.status === 'canceled') return '';
+      return `<div class="notice ok">وقت الوصول التقديري: <b>~${eta.mins} دقيقة</b> (${eta.km.toFixed(1)} كم) — بيتحدث كل دقيقة.</div>`;
+    })()}
+    ${(o.status === 'assigned' || o.status === 'picked') && o.drop_lat != null && driverById(o.driver_id) && driverById(o.driver_id).lat != null ? `<div class="map" id="track-map"></div>` : ''}
     <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
       ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">كلم الدعم</a>` : ''}
       ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${waLink(state.supportPhone)}">واتساب الدعم</a>` : ''}
@@ -928,10 +988,22 @@ function trackHTML() {
   <div class="card">
     <h2>عندي مشكلة</h2>
     <p class="muted" style="margin-top:-4px">اكتب المشكلة وهنسجلها للشركة برقم شكوى.</p>
+    <div class="field"><label>النوع</label>
+      <select id="cmp-kind">
+        <option value="complaint">شكوى</option>
+        <option value="refund">طلب استرداد / تعويض</option>
+      </select>
+    </div>
+    <div class="field"><label>المبلغ المطلوب (للاسترداد بس)</label><input id="cmp-amount" inputmode="decimal" placeholder="مثال: 25"></div>
     <div class="field"><textarea id="cmp-body" placeholder="مثال: الطيار اتأخر أو الأوردر ناقص"></textarea></div>
-    <button class="btn btn-soft btn-sm" id="btn-cmp">ابعت الشكوى</button>
+    <button class="btn btn-soft btn-sm" id="btn-cmp">ابعت</button>
     ${state.complaintSent ? `<div class="notice ok">شكوتك اتسجلت — رقم الشكوى <b>#${state.complaintSent}</b>. الشركة هتراجعها.</div>` : ''}
   </div>
+  ${o.status === 'delivered' ? `<div class="card">
+    <h2>قيّم التجربة</h2>
+    ${o.driver_id ? `<div class="item"><span>الطيار ${esc(o.driver_name || '')}</span></div>${starsRow('driver', o.driver_id, o.id + ':driver')}` : ''}
+    ${(o.merchant_id || o.restaurant_id) ? `<div class="item" style="margin-top:8px"><span>التاجر ${esc(o.shop_name || o.restaurant_name || '')}</span></div>${starsRow('merchant', o.merchant_id || 0, o.id + ':merchant')}` : ''}
+  </div>` : ''}
   ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
   <div class="card">
     ${o.request_text
@@ -1084,7 +1156,7 @@ function driversPanel() {
         <span class="num">${esc(d.name)}</span>
         <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول' : 'متاح'}</span>
       </div>
-      <div class="muted">${esc(d.phone)}</div>
+      <div class="muted">${esc(d.phone)}${ratingAvg('driver', d.id) != null ? ' · ⭐ ' + ratingAvg('driver', d.id) : ''}</div>
       <div class="row" style="margin-top:8px">
         <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
         <span class="muted">إجمالي أوردراته: <b>${mine.length}</b></span>
@@ -1151,8 +1223,13 @@ function complaintsPanel() {
       <span class="chip ${c.status === 'resolved' ? 'delivered' : 'new'}">${c.status === 'resolved' ? 'اتحلت' : 'مفتوحة'}</span></div>
     <div><b>${esc(c.customer_name || '')}</b> · <span class="muted">${esc(c.customer_phone || '')}</span></div>
     <div class="req">${esc(c.body || '')}</div>
+    <div class="muted" style="font-size:12px">النوع: ${c.kind === 'refund' ? 'استرداد / تعويض' : 'شكوى'}${c.amount ? ' · المبلغ: ' + money(c.amount) : ''}</div>
     <div class="muted" style="font-size:12px">${c.order_id ? 'أوردر ' + ordNo(c.order_id) + ' · ' : ''}${dateText(c.created_at)}</div>
-    ${c.status !== 'resolved' ? `<button class="btn btn-soft btn-sm" data-cmp-done="${c.id}" style="margin-top:8px">اتحلت</button>` : ''}
+    ${c.resolved_note ? `<div class="notice ok">${esc(c.resolved_note)}</div>` : ''}
+    ${c.status !== 'resolved' ? `<div class="row" style="gap:8px;margin-top:8px">
+      <button class="btn btn-soft btn-sm" data-cmp-done="${c.id}">اتحلت</button>
+      ${c.kind === 'refund' ? `<button class="btn btn-primary btn-sm" data-cmp-refund="${c.id}">اتعمل الاسترداد</button>` : ''}
+    </div>` : ''}
   </div>`).join('');
 }
 
@@ -1279,6 +1356,12 @@ function driverHTML() {
     <span class="muted">${esc(me.phone)}</span>
     <button class="btn btn-ghost btn-sm" id="btn-logout">تسجيل خروج</button>
     <button class="btn btn-ghost btn-sm" id="btn-sound-drv">${Sfx.muted ? '🔇' : '🔔'}</button>
+  </div>
+  <div class="card">
+    <h2>محفظتي</h2>
+    <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
+    <div class="item"><span>مستحق (شغال عليه)</span><b>${money(mine.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
+    <div class="item"><span>عدد الأوردرات المسلّمة</span><b>${done.length}</b></div>
   </div>
   <div class="card">
     <h2>موقعي</h2>
@@ -1506,6 +1589,38 @@ function wire() {
       try { localStorage.removeItem('tawseel.account'); } catch (e) {}
       render();
     };
+    document.querySelectorAll('[data-saved]').forEach((b) => {
+      b.onclick = () => {
+        const list = savedAddresses();
+        const a = list[Number(b.dataset.saved)];
+        if (!a) return;
+        state.draft.address = a.address_text;
+        state.draft.lat = a.drop_lat;
+        state.draft.lng = a.drop_lng;
+        render();
+      };
+    });
+    const cpBtn = document.getElementById('btn-coupon');
+    if (cpBtn) cpBtn.onclick = () => {
+      const el = document.getElementById('cp-code');
+      const code = el ? el.value.trim().toUpperCase() : '';
+      if (CONFIG.coupons[code]) { state.coupon = { code: code, pct: CONFIG.coupons[code] }; }
+      else { state.coupon = null; state.error = 'الكوبون مش صحيح.'; }
+      render();
+    };
+    document.querySelectorAll('[data-rate]').forEach((b) => {
+      b.onclick = async () => {
+        const [type, id, stars, key] = b.dataset.rate.split(':');
+        b.disabled = true;
+        try {
+          const o = state.placedOrder || {};
+          await API.createRating({ order_id: o.id || null, target_type: type, target_id: Number(id) || null, stars: Number(stars), comment: null });
+          state.rateDone[key] = true;
+          state.ratings = await API.listRatings();
+          render();
+        } catch (e) { b.disabled = false; }
+      };
+    });
     const cmpBtn = document.getElementById('btn-cmp');
     if (cmpBtn) cmpBtn.onclick = async () => {
       const body = (document.getElementById('cmp-body').value || '').trim();
@@ -1513,17 +1628,37 @@ function wire() {
       cmpBtn.disabled = true;
       try {
         const o = state.placedOrder || {};
+        const kindEl = document.getElementById('cmp-kind');
+        const amountEl = document.getElementById('cmp-amount');
         const c = await API.createComplaint({
           order_id: o.id || null,
           customer_name: (state.account && state.account.name) || o.customer_name || null,
           customer_phone: (state.account && state.account.phone) || o.customer_phone || null,
-          body: body, status: 'open'
+          body: body, status: 'open',
+          kind: kindEl ? kindEl.value : 'complaint',
+          amount: amountEl && amountEl.value.trim() ? Number(amountEl.value) : null
         });
         state.complaintSent = c ? c.id : null;
         state.complaints = await API.listComplaints();
         render();
       } catch (e) { cmpBtn.disabled = false; }
     };
+    if (state.view === 'track' && state.placedOrder) {
+      const t = state.placedOrder;
+      const dm = driverById(t.driver_id);
+      const node = document.getElementById('track-map');
+      if (node && dm && dm.lat != null && t.drop_lat != null) {
+        const map = mountMap(node, [t.drop_lat, t.drop_lng], 13);
+        L.marker([t.drop_lat, t.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('عنوان التسليم');
+        L.marker([dm.lat, dm.lon], { icon: pin('#0F766E') }).addTo(map).bindPopup('الطيار: ' + (dm.name || ''));
+        map.fitBounds([[t.drop_lat, t.drop_lng], [dm.lat, dm.lon]], { padding: [30, 30] });
+      }
+      if (state.etaTimer) { clearInterval(state.etaTimer); }
+      state.etaTimer = setInterval(() => {
+        if (state.route === 'customer' && state.view === 'track') refreshNow();
+        else { clearInterval(state.etaTimer); state.etaTimer = null; }
+      }, 60000);
+    } else if (state.etaTimer) { clearInterval(state.etaTimer); state.etaTimer = null; }
     document.querySelectorAll('[data-track]').forEach((b) => {
       b.onclick = () => {
         const o = state.orders.find((x) => String(x.id) === String(b.dataset.track));
@@ -1612,7 +1747,11 @@ function updateFee() {
   const custom = state.mode === 'custom';
   const p = state.draft.lat != null ? { lat: state.draft.lat, lng: state.draft.lng } : null;
   const f = feeFor(p);
-  const total = custom ? (f.fee || 0) : itemsTotal() + (f.fee || 0);
+  const baseTotal = custom ? (f.fee || 0) : itemsTotal() + (f.fee || 0);
+  const disc = state.coupon ? Math.round(baseTotal * state.coupon.pct / 100) : 0;
+  const total = baseTotal - disc;
+  const cpLine = $('#cp-line');
+  if (cpLine) cpLine.textContent = state.coupon ? '-' + disc + ' ج.م (' + state.coupon.code + ')' : '—';
   const fl = $('#fee-label'), fv = $('#fee-val'), tv = $('#total-val'), un = $('#unavail'), gi = $('#geo-info'), btn = $('#btn-confirm');
   if (fl) fl.textContent = (custom ? 'سعر التوصيل' : 'التوصيل') + (f.zone ? ' — ' + f.zone.name : (f.reason === 'base' ? ' — سعر أساسي' : ''));
   if (fv) fv.textContent = f.fee == null ? '—' : money(f.fee);
@@ -1717,7 +1856,9 @@ async function placeOrder() {
     items_total: custom ? 0 : itemsTotal(),
     delivery_fee: f.fee,
     zone_name: f.zone ? f.zone.name : null,
-    total: (custom ? 0 : itemsTotal()) + f.fee,
+    coupon_code: state.coupon ? state.coupon.code : null,
+    discount: state.coupon ? Math.round(((custom ? 0 : itemsTotal()) + f.fee) * state.coupon.pct / 100) : 0,
+    total: (custom ? 0 : itemsTotal()) + f.fee - (state.coupon ? Math.round(((custom ? 0 : itemsTotal()) + f.fee) * state.coupon.pct / 100) : 0),
     request_text: custom ? state.draft.request.trim() : null,
     shop_name: custom ? (state.draft.shop.trim() || null) : null,
     payment_method: 'cod',
@@ -1786,6 +1927,12 @@ function wireDash() {
     b.onclick = async () => {
       b.disabled = true;
       try { await API.patchComplaint(b.dataset.cmpDone, { status: 'resolved' }); await refreshNow(); } catch (e) { b.disabled = false; }
+    };
+  });
+  document.querySelectorAll('[data-cmp-refund]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await API.patchComplaint(b.dataset.cmpRefund, { status: 'resolved', resolved_note: 'تم الاسترداد / التعويض' }); await refreshNow(); } catch (e) { b.disabled = false; }
     };
   });
   document.querySelectorAll('[data-courier-assign]').forEach((b) => {
@@ -2045,6 +2192,7 @@ async function refreshNow() {
     state.customers = await API.listCustomers();
     state.merchants = await API.listMerchants();
     state.complaints = await API.listComplaints();
+    state.ratings = await API.listRatings();
   } catch (e) {}
   render();
 }
@@ -2099,6 +2247,7 @@ async function init() {
     const [orders, zones, settings, drivers, customers, merchants, complaints] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers(), API.listMerchants(), API.listComplaints()]);
     state.merchants = merchants || [];
     state.complaints = complaints || [];
+    state.ratings = await API.listRatings().catch(() => []);
     state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
