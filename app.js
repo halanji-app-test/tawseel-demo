@@ -337,6 +337,7 @@ const state = {
   editingProduct: null,
   editProfile: false,
   geoStatus: 'pending',
+  rejectFor: null,
   drvMapSig: null,
   geoTimer: null,
   guest: false,
@@ -2036,6 +2037,25 @@ function startGeoTimer() {
   }, 45000);
 }
 
+function rejectBox(o) {
+  const me = state.driver;
+  const pool = state.drivers
+    .filter((d) => (d.kind || 'driver') !== 'courier')
+    .filter((d) => String(d.id) !== String(me.id))
+    .filter((d) => !me.company_id || String(d.company_id) === String(me.company_id))
+    .filter((d) => !driverBusy(d));
+  return `<div class="card" style="margin-top:8px">
+    <h2>مش هقدر استلم — ابعته لمين؟</h2>
+    <p class="muted" style="margin-top:-4px">الأوردر هيتشال منك على طول، ومش هيفضل معلّق عليك.</p>
+    ${pool.length ? pool.map((d) => `<div class="item">
+      <span><b>${esc(d.name)}</b><div class="muted" style="font-size:12px">${esc(d.phone)}${d.loc_at ? ' · آخر موقع ' + relTime(d.loc_at) : ''}</div></span>
+      <button class="btn btn-soft btn-sm" data-drv-send="${o.id}:${d.id}">ابعته لـ ${esc(d.name)}</button>
+    </div>`).join('') : '<div class="muted">مفيش طيارين فاضيين من شركتك دلوقتي.</div>'}
+    <button class="btn btn-ghost btn-block" data-drv-queue="${o.id}" style="margin-top:8px">رجّعه لطابور الشركة</button>
+    <button class="btn btn-ghost btn-block" data-drv-keep="${o.id}" style="margin-top:6px">خلاص، هاخده أنا</button>
+  </div>`;
+}
+
 function driverHTML() {
   if (!state.driver) return authHTML();
   const me = state.driver;
@@ -2072,7 +2092,7 @@ function driverHTML() {
       <div class="row" style="margin-top:10px;margin-bottom:4px">
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
-        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-cancel-open="${o.id}" style="margin-top:8px">مش هقدر استلم</button>${cancelBox(o)}` : ''}
+        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-drv-reject="${o.id}" style="margin-top:8px">مش هقدر استلم</button>${state.rejectFor === o.id ? rejectBox(o) : ''}` : ''}
       </div>
       ${cardLine(o)}
       ${isDelayed(o) ? `<div class="error">متأخر عن الوقت المتوقع (${etaClock(o)})</div>` : ''}
@@ -2883,6 +2903,36 @@ function wireDriver() {
   };
   startGeoTimer();
   if (!state.geoAsked) { state.geoAsked = true; locateDriver(true); }
+  document.querySelectorAll('[data-drv-reject]').forEach((b) => {
+    b.onclick = () => { state.rejectFor = b.dataset.drvReject; render(); };
+  });
+  document.querySelectorAll('[data-drv-keep]').forEach((b) => {
+    b.onclick = () => { state.rejectFor = null; render(); };
+  });
+  document.querySelectorAll('[data-drv-send]').forEach((b) => {
+    b.onclick = async () => {
+      const parts = String(b.dataset.drvSend).split(':');
+      const oid = parts[0], did = parts[1];
+      const d = state.drivers.find((x) => String(x.id) === String(did));
+      if (!d) return;
+      b.disabled = true;
+      try {
+        await API.patchOrder(oid, { driver_id: String(d.id), driver_name: d.name, status: 'assigned', assigned_at: new Date().toISOString(), company_id: d.company_id || null });
+        state.rejectFor = null;
+        await refreshNow();
+      } catch (e) { b.disabled = false; }
+    };
+  });
+  document.querySelectorAll('[data-drv-queue]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await API.patchOrder(b.dataset.drvQueue, { driver_id: null, driver_name: null, status: 'waiting', assigned_at: null, company_id: null });
+        state.rejectFor = null;
+        await refreshNow();
+      } catch (e) { b.disabled = false; }
+    };
+  });
   state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
     if (!node || o.pickup_lat == null || o.drop_lat == null) return;
