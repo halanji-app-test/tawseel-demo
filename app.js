@@ -419,10 +419,35 @@ function renderTabs() {
   nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => go(b.dataset.route)));
 }
 
+/* ===== رجوع جوّه التطبيق: كل شاشة بتتسجل عشان زرار الرجوع يرجع خطوة مش يخرج ===== */
+function navKey() { return [state.route, state.view, state.mode, state.storeMerchantId || '', state.dashTab || ''].join('|'); }
+function navPush() {
+  const k = navKey();
+  if (state.__navKey === k) return;
+  state.__navKey = k;
+  state.__navStack = state.__navStack || [];
+  state.__navStack.push({ route: state.route, view: state.view, mode: state.mode, storeMerchantId: state.storeMerchantId, dashTab: state.dashTab });
+  if (state.__navStack.length > 40) state.__navStack.shift();
+}
+window.appCanGoBack = function () { return (state.__navStack || []).length > 1; };
+window.appGoBack = function () {
+  const st = state.__navStack || [];
+  if (st.length <= 1) return false;
+  st.pop();
+  const prev = st[st.length - 1];
+  state.route = prev.route; state.view = prev.view; state.mode = prev.mode;
+  state.storeMerchantId = prev.storeMerchantId; state.dashTab = prev.dashTab;
+  state.__navKey = navKey();
+  state.error = '';
+  render();
+  return true;
+};
+
 function render() {
   const boot = document.getElementById('boot');
   if (boot) boot.style.display = 'none';
   if (!window.__firstPaint) window.__firstPaint = Math.round(performance.now());
+  navPush();
   clearMaps();
   document.title = state.appMode ? MODE_TITLE[state.appMode] : CONFIG.appName;
   document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
