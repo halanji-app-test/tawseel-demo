@@ -2049,12 +2049,6 @@ function driverHTML() {
   </div>
   <div class="row" style="margin-bottom:10px">${profileBlock()}</div>
   <div class="card">
-    <h2>محفظتي</h2>
-    <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
-    <div class="item"><span>مستحق (شغال عليه)</span><b>${money(mine.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
-    <div class="item"><span>عدد الأوردرات المسلّمة</span><b>${done.length}</b></div>
-  </div>
-  <div class="card">
     <h2>موقعي</h2>
     ${state.geoStatus === 'ok' ? `<p class="muted" style="margin-top:-4px">موقعك بيتاخد من الـGPS لوحده وبيتحدث كل دقيقة تقريبًا — مش محتاج تكتب حاجة.</p>
       <div class="notice ok">موقعك متسجل ✓ ${me.lat != null ? '(' + Number(me.lat).toFixed(4) + ', ' + Number(me.lon).toFixed(4) + ')' : ''}</div>`
@@ -2075,6 +2069,11 @@ function driverHTML() {
         <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span>
       </div>
       <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      <div class="row" style="margin-top:10px;margin-bottom:4px">
+        ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
+        ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
+        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-cancel-open="${o.id}" style="margin-top:8px">مش هقدر أستلم — إلغاء</button>${cancelBox(o)}` : ''}
+      </div>
       ${cardLine(o)}
       ${isDelayed(o) ? `<div class="error">متأخر عن الوقت المتوقع (${etaClock(o)})</div>` : ''}
       ${o.request_text ? `<div class="req"><b>طلب العميل</b>${esc(o.request_text)}</div>` : ''}
@@ -2089,13 +2088,14 @@ function driverHTML() {
         ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">كلم الدعم</a>` : ''}
         ${o.customer_phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(o.customer_phone)}">كلم العميل</a>` : ''}
       </div>
-      <div class="row" style="margin-top:10px">
-        ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
-        ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
-        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-cancel-open="${o.id}" style="margin-top:8px">مش هقدر أستلم — إلغاء</button>${cancelBox(o)}` : ''}
-      </div>
       <div class="muted" style="margin-top:6px">${o.request_text ? 'قيمة الطلب تتأكد من الشركة — ' : 'إجمالي التحصيل: <b>' + money(o.total) + '</b> — '}${esc(payText(o))}</div>
     </div>`).join('')}
+  <div class="card">
+    <h2>محفظتي</h2>
+    <div class="item"><span>محصّل (أوردرات اتسلّمت)</span><b>${money(done.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
+    <div class="item"><span>مستحق (شغال عليه)</span><b>${money(mine.reduce((a, o) => a + (num(o.delivery_fee) || 0), 0))}</b></div>
+    <div class="item"><span>عدد الأوردرات المسلّمة</span><b>${done.length}</b></div>
+  </div>
   ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
     `<div class="item"><span>${ordNo(o.id)} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
   ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}`;
