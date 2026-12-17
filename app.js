@@ -420,6 +420,9 @@ function renderTabs() {
 }
 
 function render() {
+  const boot = document.getElementById('boot');
+  if (boot) boot.style.display = 'none';
+  if (!window.__firstPaint) window.__firstPaint = Math.round(performance.now());
   clearMaps();
   document.title = state.appMode ? MODE_TITLE[state.appMode] : CONFIG.appName;
   document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
@@ -3069,6 +3072,43 @@ function applySettings(rows) {
   });
 }
 
+function saveCache() {
+  try {
+    const snap = {
+      orders: (state.orders || []).slice(0, 300),
+      drivers: state.drivers || [],
+      companies: state.companies || [],
+      merchants: state.merchants || [],
+      products: state.products || [],
+      categories: state.categories || [],
+      complaints: (state.complaints || []).slice(0, 80),
+      ratings: (state.ratings || []).slice(0, 200),
+      zones: state.zones || [],
+      supportPhone: state.supportPhone || ''
+    };
+    localStorage.setItem('tawseel.cache', JSON.stringify(snap));
+  } catch (e) {}
+}
+function restoreCache() {
+  try {
+    const raw = localStorage.getItem('tawseel.cache');
+    if (!raw) return false;
+    const c = JSON.parse(raw) || {};
+    if (Array.isArray(c.orders)) state.orders = c.orders;
+    if (Array.isArray(c.drivers)) state.drivers = c.drivers;
+    if (Array.isArray(c.companies)) state.companies = c.companies;
+    if (Array.isArray(c.merchants)) state.merchants = c.merchants;
+    if (Array.isArray(c.products)) state.products = c.products;
+    if (Array.isArray(c.categories)) state.categories = c.categories;
+    if (Array.isArray(c.complaints)) state.complaints = c.complaints;
+    if (Array.isArray(c.ratings)) state.ratings = c.ratings;
+    if (Array.isArray(c.zones)) state.zones = c.zones;
+    if (c.supportPhone) state.supportPhone = c.supportPhone;
+    state.signature = signatureOf(state.orders);
+    return true;
+  } catch (e) { return false; }
+}
+
 async function init() {
   if (state.appMode) {
     state.route = MODE_ROUTE[state.appMode];
@@ -3079,49 +3119,65 @@ async function init() {
       if (cid) { state.companyId = Number(cid) || null; if (state.companyId) state.locked = false; }
     }
   }
+  if (state.appMode === 'driver') state.driver = restoreDriver();
+  if (state.appMode === 'app') {
+    state.account = restoreAccount();
+    if (state.account) {
+      state.role = state.account.role;
+      if (state.account.role === 'merchant') state.route = 'merchant';
+      else if (state.account.role === 'driver') { state.driver = state.account; state.route = 'driver'; }
+      else {
+        state.route = 'customer';
+        if (!state.draft.name) state.draft.name = state.account.name || '';
+        if (!state.draft.phone) state.draft.phone = state.account.phone || '';
+      }
+    }
+  }
+  const storeParam = (new URLSearchParams(location.search).get('store') || '').trim();
+  if (storeParam) {
+    if (!state.appMode) state.appMode = 'app';
+    if (!state.account) state.account = restoreAccount();
+    if (state.account) state.role = state.account.role;
+    state.route = 'customer';
+    state.guest = !state.account;
+    state.storeMerchantId = storeParam;
+    state.view = 'store';
+  }
+
+  /* ١) الشاشة بتظهر فورًا من الكاش المحلي — مش مستنية الشبكة */
+  restoreCache();
+  wireExternalLinks();
+  render();
+
+  /* ٢) بعدها بنجيب البيانات الحقيقية ونحدّث الشاشة */
   try {
     const [orders, zones, settings, drivers, customers, merchants, complaints] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*'), API.listDrivers(), API.listCustomers(), API.listMerchants(), API.listComplaints()]);
     state.merchants = merchants || [];
     state.complaints = complaints || [];
-    state.ratings = await API.listRatings().catch(() => []);
-    state.companies = await API.listCompanies().catch(() => []);
-    state.products = await API.listProducts().catch(() => []);
-    state.categories = await API.listCategories().catch(() => []);
     state.customers = customers || [];
     state.orders = orders || [];
     state.zones = zones || [];
     state.drivers = drivers || [];
-    if (state.appMode === 'driver') state.driver = restoreDriver();
-    if (state.appMode === 'app') {
-      state.account = restoreAccount();
-      if (state.account && state.account.role === 'merchant') state.route = 'merchant';
-      if (state.account) {
-        state.role = state.account.role;
-        if (state.account.role === 'driver') { state.driver = state.account; state.route = 'driver'; }
-        else {
-          state.route = 'customer';
-          if (!state.draft.name) state.draft.name = state.account.name || '';
-          if (!state.draft.phone) state.draft.phone = state.account.phone || '';
-        }
-      }
-    }
-    const storeParam = (new URLSearchParams(location.search).get('store') || '').trim();
-    if (storeParam) {
-      if (!state.appMode) state.appMode = 'app';
-      if (!state.account) state.account = restoreAccount();
-      if (state.account) state.role = state.account.role;
-      state.route = 'customer';
-      state.guest = !state.account;
-      state.storeMerchantId = storeParam;
-      state.view = 'store';
-    }
     applySettings(settings);
     state.signature = signatureOf(state.orders);
+    saveCache();
+    render();
+    const extra = await Promise.all([
+      API.listRatings().catch(() => state.ratings),
+      API.listCompanies().catch(() => state.companies),
+      API.listProducts().catch(() => state.products),
+      API.listCategories().catch(() => state.categories)
+    ]);
+    state.ratings = extra[0] || [];
+    state.companies = extra[1] || [];
+    state.products = extra[2] || [];
+    state.categories = extra[3] || [];
+    saveCache();
+    render();
   } catch (e) {
-    state.error = 'مش قادر أوصل لقاعدة البيانات. اتأكد من الإنترنت.';
+    if (!state.orders.length) state.error = 'مش قادر أوصل لقاعدة البيانات. اتأكد من الإنترنت.';
+    render();
   }
-  wireExternalLinks();
-  render();
   setInterval(poll, 4000);
 }
 
