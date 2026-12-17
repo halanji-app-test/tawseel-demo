@@ -1197,9 +1197,11 @@ function wire() {
     if (t) t.onclick = () => { state.view = 'track'; render(); };
     if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
     if (state.view === 'home' && state.mode === 'gov') {
-      const bindG = (id, key) => { const el = document.getElementById(id); if (el) el.onchange = el.oninput = () => { state.draft[key] = el.value; render(); }; };
-      bindG('g-gov', 'gov'); bindG('g-rname', 'rname'); bindG('g-rphone', 'rphone');
-      bindG('g-raddr', 'raddr'); bindG('g-parcel', 'parcel'); bindG('g-notes', 'notes');
+      const sel = document.getElementById('g-gov');
+      if (sel) sel.onchange = () => { state.draft.gov = sel.value; render(); };
+      const bindT = (id, key) => { const el = document.getElementById(id); if (el) el.oninput = () => { state.draft[key] = el.value; }; };
+      bindT('g-rname', 'rname'); bindT('g-rphone', 'rphone');
+      bindT('g-raddr', 'raddr'); bindT('g-parcel', 'parcel'); bindT('g-notes', 'notes');
       const bg = document.getElementById('btn-gov');
       if (bg) bg.onclick = () => submitGov();
     }
