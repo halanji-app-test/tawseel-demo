@@ -14,6 +14,14 @@ const CONFIG = {
   paymentLabel: 'كاش عند الاستلام',
   pickupDefault: { lat: 31.2653, lng: 32.3019, label: 'نقطة انطلاق الشركة' },
   accessCode: '1234',
+  // أسعار شحن المحافظات المبدئية (بالجنيه) — الشركة تعدلها من هنا
+  govPrices: {
+    'الإسكندرية': 60, 'القاهرة': 55, 'الجيزة': 55, 'القليوبية': 50, 'المنوفية': 50,
+    'الغربية': 50, 'الدقهلية': 50, 'الشرقية': 50, 'كفر الشيخ': 55, 'دمياط': 45,
+    'الإسماعيلية': 45, 'السويس': 45, 'البحيرة': 55, 'الفيوم': 65, 'بني سويف': 65,
+    'المنيا': 70, 'أسيوط': 75, 'سوهاج': 80, 'قنا': 85, 'الأقصر': 90, 'أسوان': 95,
+    'البحر الأحمر': 85, 'مطروح': 80, 'شمال سيناء': 70, 'جنوب سيناء': 80, 'الوادي الجديد': 90
+  },
   supabaseUrl: 'https://lmvlqcjroikdkaxoqcjq.supabase.co',
   supabaseKey: 'sb_publishable_fLKf617gj-wLfsr1LOImWw_0-Oo0fe5',
   drivers: [
@@ -190,7 +198,7 @@ const API = {
     return this.req('customers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
   },
   listDrivers() {
-    return this.req('drivers?select=id,name,phone,active,lat,lon,loc_at,created_at&order=id.asc');
+    return this.req('drivers?select=id,name,phone,active,kind,lat,lon,loc_at,created_at&order=id.asc');
   },
   assignIfWaiting(id, d) {
     return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
@@ -244,7 +252,7 @@ const state = {
   locked: false,
   restaurantId: null,
   cart: {},
-  draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' },
+  draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '' , gov: '', rname: '', rphone: '', raddr: '', parcel: '' },
   placedOrder: null,
   orders: [],
   zones: [],
@@ -424,8 +432,9 @@ function customerHTML() {
   <div class="driver-chips" style="margin-bottom:12px">
     <button data-mode="custom" class="${state.mode === 'custom' ? 'on' : ''}">اطلب اللي محتاجه</button>
     <button data-mode="menu" class="${state.mode === 'menu' ? 'on' : ''}">من المطاعم</button>
+    <button data-mode="gov" class="${state.mode === 'gov' ? 'on' : ''}">شحن لمحافظة</button>
   </div>
-  ${state.mode === 'custom' ? customFormHTML() : menuHomeHTML(c)}`;
+  ${state.mode === 'custom' ? customFormHTML() : (state.mode === 'gov' ? govFormHTML() : menuHomeHTML(c))}`;
 }
 
 function menuHomeHTML(c) {
@@ -580,6 +589,97 @@ function checkoutHTML() {
   <button class="btn btn-ghost btn-block" data-go="home">رجوع</button>`;
 }
 
+function govFormHTML() {
+  const govs = Object.keys(CONFIG.govPrices).sort();
+  const gov = state.draft.gov || '';
+  const fee = gov ? CONFIG.govPrices[gov] : null;
+  return `<div class="card">
+    <h2>شحن لمحافظة تانية</h2>
+    <p class="muted" style="margin-top:-4px">بنوصّل شحنتك لمحافظات مصر. الدفع كاش عند الاستلام، وسعر الشحن بيتأكد من الشركة.</p>
+    <div class="field"><label>المحافظة</label>
+      <select id="g-gov">
+        <option value="">اختار المحافظة</option>
+        ${govs.map((g) => `<option value="${esc(g)}" ${g === gov ? 'selected' : ''}>${esc(g)} — ${CONFIG.govPrices[g]} ${CONFIG.currency}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>اسم المستلم</label><input id="g-rname" value="${esc(state.draft.rname || '')}" placeholder="اسم اللي هيستلم"></div>
+    <div class="field"><label>موبايل المستلم</label><input id="g-rphone" inputmode="tel" value="${esc(state.draft.rphone || '')}" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>عنوان المستلم بالتفصيل</label><input id="g-raddr" value="${esc(state.draft.raddr || '')}" placeholder="المحافظة، المدينة، الشارع، علامة مميزة"></div>
+    <div class="field"><label>وصف الشحنة</label><textarea id="g-parcel" placeholder="مثال: شنطة هدوم، مستندات في ظرف مقفول">${esc(state.draft.parcel || '')}</textarea></div>
+    <div class="field"><label>ملاحظات (اختياري)</label><input id="g-notes" value="${esc(state.draft.notes || '')}" placeholder="أي تفاصيل تهم المندوب"></div>
+  </div>
+  <div class="card">
+    <h2>ملخص الشحنة</h2>
+    <div class="item"><span>سعر الشحن${gov ? ' — ' + esc(gov) : ''}</span><b id="g-fee">${fee == null ? '—' : money(fee)}</b></div>
+    <div class="item"><span>وقت الوصول</span><b class="muted">بيتأكد من الشركة</b></div>
+    <div class="item"><span>طريقة الدفع</span><b>${esc(CONFIG.paymentLabel)}</b></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">الأسعار مبدئية وقابلة للتعديل من الشركة.</div>
+  </div>
+  <button class="btn btn-primary btn-block" id="btn-gov" ${state.busy ? 'disabled' : ''}>${state.busy ? 'جاري الإرسال…' : 'أرسل الشحنة'}</button>
+  <div style="height:10px"></div>
+  ${supportNote()}`;
+}
+
+async function submitGov() {
+  if (state.busy) return;
+  const gov = state.draft.gov || '';
+  const rname = (state.draft.rname || '').trim();
+  const rphone = (state.draft.rphone || '').trim();
+  const raddr = (state.draft.raddr || '').trim();
+  const parcel = (state.draft.parcel || '').trim();
+  if (!gov || !rname || !rphone || !raddr || !parcel) { state.error = 'كمّل بيانات الشحنة كلها.'; render(); return; }
+  state.busy = true; state.error = '';
+  const fee = CONFIG.govPrices[gov];
+  const me = state.account || {};
+  const payload = {
+    customer_id: me.role === 'customer' ? me.id : null,
+    customer_name: me.name || rname,
+    customer_phone: me.phone || rphone,
+    address_text: raddr,
+    notes: (state.draft.notes || '').trim() || null,
+    restaurant_id: 'gov',
+    restaurant_name: 'شحن محافظات',
+    pickup_lat: CONFIG.pickupDefault.lat,
+    pickup_lng: CONFIG.pickupDefault.lng,
+    drop_lat: null,
+    drop_lng: null,
+    items: [],
+    items_total: 0,
+    delivery_fee: fee,
+    zone_name: null,
+    total: fee,
+    request_text: parcel,
+    shop_name: null,
+    payment_method: 'cod',
+    eta_min: null,
+    eta_max: null,
+    order_type: 'gov',
+    gov_name: gov,
+    receiver_name: rname,
+    receiver_phone: rphone,
+    receiver_address: raddr,
+    parcel_desc: parcel,
+    driver_id: null,
+    driver_name: null,
+    customer_picked: false,
+    status: 'new'
+  };
+  try {
+    const created = await API.createOrder(payload);
+    state.placedOrder = created;
+    state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null, request: '', shop: '', gov: '', rname: '', rphone: '', raddr: '', parcel: '' };
+    state.busy = false;
+    state.view = 'done';
+    state.orders = await API.listOrders();
+    state.signature = signatureOf(state.orders);
+    render();
+  } catch (e) {
+    state.busy = false;
+    state.error = 'الشحنة مروحتش. جرّب تاني.';
+    render();
+  }
+}
+
 function doneHTML() {
   const o = state.placedOrder;
   if (!o) { state.view = 'home'; return customerHTML(); }
@@ -634,17 +734,19 @@ function dashHTML() {
     <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
     <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
+    <button data-dashtab="gov" class="${state.dashTab === 'gov' ? 'on' : ''}">المحافظات</button>
     <button data-dashtab="notifs" class="${state.dashTab === 'notifs' ? 'on' : ''}">🔔 الإشعارات</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : settingsPanel()))))}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : (state.dashTab === 'gov' ? govPanel() : settingsPanel())))))}`;
 }
 
 function ordersPanel() {
   if (!state.orders.length) return `<div class="card empty">مفيش أوردرات لسه. اعمل أوردر من صفحة العميل.</div>`;
-  const queue = state.orders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
-  const shown = queue.concat(state.orders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
+  const localOrders = state.orders.filter((o) => (o.order_type || 'local') !== 'gov');
+  const queue = localOrders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
+  const shown = queue.concat(localOrders.filter((o) => !(o.status === 'waiting' && !o.driver_id)));
   const queueNote = queue.length
     ? `<div class="notice">طابور الانتظار: ${queue.length} أوردر مستني طيار — أول ما طيار يفضى بيتعيّن له الأقدم أوتوماتيك.</div>`
     : '';
@@ -761,6 +863,39 @@ function notifsPanel() {
     </div>
     ${ev.map((e) => `<div class="notif"><span>${esc(e.text)}</span><span class="muted">${relTime(e.at)}</span></div>`).join('')}
   </div>`;
+}
+
+const GOV_STATUS = { new: 'جديد', assigned: 'مع مندوب المحافظات', picked: 'في الطريق', delivered: 'اتسلّم' };
+
+function govPanel() {
+  const list = state.orders.filter((o) => o.order_type === 'gov').sort((a, b) => b.id - a.id);
+  const couriers = state.drivers.filter((d) => (d.kind || 'driver') === 'courier');
+  if (!list.length) return `<div class="card empty">مفيش شحنات محافظات لسه.<br>العميل بيعملها من «شحن لمحافظة» في التطبيق.</div>`;
+  return list.map((o) => `<div class="order">
+    <div class="head">
+      <span class="num">${ordNo(o.id)}</span>
+      <span class="chip ${o.status === 'delivered' ? 'delivered' : (o.status === 'picked' ? 'picked' : (o.status === 'assigned' ? 'assigned' : 'new'))}">${GOV_STATUS[o.status] || GOV_STATUS.new}</span>
+    </div>
+    <div><b>${esc(o.receiver_name || '')}</b> · <span class="muted">${esc(o.receiver_phone || '')}</span></div>
+    <div class="muted" style="font-size:12px">من: ${esc(o.customer_name || '')} · ${esc(o.customer_phone || '')}</div>
+    <div class="req"><b>المحافظة</b>${esc(o.gov_name || '')}</div>
+    <div class="req"><b>الشحنة</b>${esc(o.parcel_desc || o.request_text || '')}</div>
+    <div class="path"><div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.receiver_address || '')}</span></div></div>
+    <div class="muted" style="font-size:12px">سعر الشحن ${money(o.delivery_fee)} · بيتأكد من الشركة · ${esc(payText(o))}</div>
+    <div class="row" style="margin-top:10px">
+      ${o.driver_name ? `<span class="muted">المندوب: <b>${esc(o.driver_name)}</b></span>` : ''}
+      ${couriers.length ? `<select class="btn btn-ghost btn-sm" data-courier-select="${o.id}" style="flex:1">
+        <option value="">اختار مندوب محافظات…</option>
+        ${couriers.map((d) => `<option value="${d.id}" ${String(o.driver_id) === String(d.id) ? 'selected' : ''}>${esc(d.name)} — ${esc(d.phone)}</option>`).join('')}
+      </select>
+      <button class="btn btn-primary btn-sm" data-courier-assign="${o.id}">تعيين</button>`
+      : `<span class="muted">مفيش مندوب محافظات مسجل.</span>`}
+    </div>
+    <div class="row" style="margin-top:8px">
+      ${o.status !== 'picked' && o.status !== 'delivered' && o.driver_id ? `<button class="btn btn-soft btn-sm" data-gov-pick="${o.id}">استلم الشحنة</button>` : ''}
+      ${o.status !== 'delivered' ? `<button class="btn btn-primary btn-sm" data-gov-done="${o.id}">اتسلّمت</button>` : ''}
+    </div>
+  </div>`).join('');
 }
 
 function customersPanel() {
@@ -1061,6 +1196,13 @@ function wire() {
     const t = $('#btn-track');
     if (t) t.onclick = () => { state.view = 'track'; render(); };
     if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
+    if (state.view === 'home' && state.mode === 'gov') {
+      const bindG = (id, key) => { const el = document.getElementById(id); if (el) el.onchange = el.oninput = () => { state.draft[key] = el.value; render(); }; };
+      bindG('g-gov', 'gov'); bindG('g-rname', 'rname'); bindG('g-rphone', 'rphone');
+      bindG('g-raddr', 'raddr'); bindG('g-parcel', 'parcel'); bindG('g-notes', 'notes');
+      const bg = document.getElementById('btn-gov');
+      if (bg) bg.onclick = () => submitGov();
+    }
   }
   if (state.route === 'dash') wireDash();
   if (state.route === 'driver') { if (state.driver) wireDriver(); else wireAuth(); }
@@ -1170,7 +1312,7 @@ function renderDriverPicker() {
       <p class="muted" style="margin:0">حدد مكان التسليم الأول عشان تشوف الطيارين ومسافتهم منك.</p></div>`;
     return;
   }
-  const rows = state.drivers.map((d) => {
+  const rows = state.drivers.filter((d) => (d.kind || 'driver') !== 'courier').map((d) => {
     const busy = driverBusy(d);
     const dist = d.lat != null && d.lon != null ? kmBetween(state.draft.lat, state.draft.lng, d.lat, d.lon) : null;
     return { d, busy, dist };
@@ -1270,6 +1412,23 @@ function wireDash() {
   if (snd) snd.onclick = () => { Sfx.muted = !Sfx.muted; render(); };
   const tst = document.getElementById('btn-test-sound');
   if (tst) tst.onclick = () => { Sfx.unlock(); Sfx.honk(); };
+  document.querySelectorAll('[data-courier-assign]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.courierAssign;
+      const sel = document.querySelector('[data-courier-select="' + id + '"]');
+      const did = sel && sel.value;
+      if (!did) return;
+      const d = state.drivers.find((x) => String(x.id) === String(did));
+      b.disabled = true;
+      try { await API.patchOrder(id, { driver_id: String(did), driver_name: d ? d.name : null, status: 'assigned' }); await refreshNow(); } catch (e) { b.disabled = false; }
+    };
+  });
+  document.querySelectorAll('[data-gov-pick]').forEach((b) => {
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govPick, { status: 'picked' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+  });
+  document.querySelectorAll('[data-gov-done]').forEach((b) => {
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.govDone, { status: 'delivered' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+  });
   const en = document.getElementById('btn-enable-notif');
   if (en) en.onclick = async () => {
     try {
@@ -1466,7 +1625,7 @@ async function autoAssignOnce() {
     if (!waiting.length) return false;
     const busy = new Set(orders.filter((o) => o.driver_id && (o.status === 'assigned' || o.status === 'picked')).map((o) => String(o.driver_id)));
     const drivers = (state.drivers && state.drivers.length) ? state.drivers : await API.listDrivers();
-    const free = drivers.filter((d) => !busy.has(String(d.id)));
+    const free = drivers.filter((d) => (d.kind || 'driver') !== 'courier').filter((d) => !busy.has(String(d.id)));
     if (!free.length) return false;
     let changed = false;
     for (const o of waiting) {
