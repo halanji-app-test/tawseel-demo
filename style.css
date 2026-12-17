@@ -188,3 +188,6 @@ button, .btn, .place, a.btn { cursor: pointer; }
 .driver-row.sel { background:#ECFDF5; border:1px solid #0F766E; }
 .driver-row.off { opacity:.5; }
 .driver-row.off .btn { pointer-events:none; }
+
+/* تنبيه كل الطيارين مشغولين */
+.notice { background:#FEF3C7; color:#92400E; border-radius:10px; padding:10px 12px; font-size:13px; margin:8px 0 10px; line-height:1.6; }
