@@ -516,7 +516,7 @@ function ordersPanel() {
       </div>
       <div class="muted" style="font-size:12px">متوقع: ${etaClock(o)} · ${esc(payText(o))}</div>
       <div class="row">
-        <span class="muted">توصيل ${money(o.delivery_fee)}${o.zone_name ? ' — ' + esc(o.zone_name) : ''} · إجمالي <b class="total">${money(o.total)}</b></span>
+        <span class="muted">توصيل ${money(o.delivery_fee)}${o.zone_name ? ' — ' + esc(o.zone_name) : ''}${o.request_text ? ' · قيمة الطلب تتأكد من الشركة' : ' · إجمالي <b class="total">' + money(o.total) + '</b>'}</span>
         <button class="btn btn-soft btn-sm" data-map="${o.id}">الخريطة</button>
       </div>
       ${state.openMap && state.openMap[o.id] ? `<div class="map" id="dash-map-${o.id}" style="margin-top:10px"></div>` : ''}
@@ -633,7 +633,7 @@ function driverHTML() {
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
       </div>
-      <div class="muted" style="margin-top:6px">إجمالي التحصيل: <b>${money(o.total)}</b> — ${esc(payText(o))}</div>
+      <div class="muted" style="margin-top:6px">${o.request_text ? 'قيمة الطلب تتأكد من الشركة — ' : 'إجمالي التحصيل: <b>' + money(o.total) + '</b> — '}${esc(payText(o))}</div>
     </div>`).join('')}
   ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
     `<div class="item"><span>${ordNo(o.id)} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
