@@ -1516,12 +1516,11 @@ async function poll() {
       return;
     }
     const sig = signatureOf(orders);
-    if (sig !== state.signature) {
-      state.orders = orders;
-      state.signature = sig;
-      notifyChange(orders);
-      render();
-    }
+    const changed = sig !== state.signature;
+    state.orders = orders;
+    state.signature = sig;
+    notifyChange(orders);
+    if (changed) render();
   } catch (e) {}
 }
 
