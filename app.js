@@ -1,0 +1,898 @@
+'use strict';
+
+/* ============================================================
+   إعدادات التطبيق — غيّر الاسم واللون والمطاعم من هنا
+   ============================================================ */
+const CONFIG = {
+  appName: 'توصيل',
+  tagline: 'اطلب من مطاعم بورسعيد',
+  brandColor: '#0F766E',
+  currency: 'ج.م',
+  center: [31.2653, 32.3019],          // بورسعيد
+  supabaseUrl: 'https://lmvlqcjroikdkaxoqcjq.supabase.co',
+  supabaseKey: 'sb_publishable_fLKf617gj-wLfsr1LOImWw_0-Oo0fe5',
+  drivers: [
+    { id: 'd1', name: 'أحمد' },
+    { id: 'd2', name: 'مصطفى' },
+    { id: 'd3', name: 'كريم' }
+  ],
+  restaurants: [
+    {
+      id: 'r1', name: 'مطعم الأصيل', area: 'الشرق — بورسعيد', emoji: '🍖',
+      pickup: { lat: 31.2599, lng: 32.2907 },
+      items: [
+        { id: 'i1', name: 'كبدة إسكندراني', price: 95 },
+        { id: 'i2', name: 'طاجن بطاطس باللحمة', price: 130 },
+        { id: 'i3', name: 'رز معمر', price: 55 }
+      ]
+    },
+    {
+      id: 'r2', name: 'كشري وبس', area: 'المناخ — بورسعيد', emoji: '🍚',
+      pickup: { lat: 31.2624, lng: 32.3053 },
+      items: [
+        { id: 'i4', name: 'طبق كشري وسط', price: 45 },
+        { id: 'i5', name: 'طبق كشري كبير', price: 60 },
+        { id: 'i6', name: 'مكرونة بالصلصة', price: 35 }
+      ]
+    },
+    {
+      id: 'r3', name: 'بيتزا روميو', area: 'الشاطئ — بورسعيد', emoji: '🍕',
+      pickup: { lat: 31.2685, lng: 32.2985 },
+      items: [
+        { id: 'i7', name: 'بيتزا مارجريتا وسط', price: 110 },
+        { id: 'i8', name: 'بيتزا فراخ وسط', price: 140 },
+        { id: 'i9', name: 'كولا ١ لتر', price: 25 }
+      ]
+    }
+  ]
+};
+
+const STATUS = {
+  new:       { label: 'جديد',      cls: 'new' },
+  assigned:  { label: 'مع طيار',   cls: 'assigned' },
+  picked:    { label: 'في الطريق', cls: 'picked' },
+  delivered: { label: 'اتسلّم',    cls: 'delivered' }
+};
+
+/* ============================================================
+   أدوات مساعدة
+   ============================================================ */
+const $ = (sel, root) => (root || document).querySelector(sel);
+const money = (n) => `${Number(n || 0).toFixed(0)} ${CONFIG.currency}`;
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+function distanceM(a, b) {
+  const R = 6371000, toRad = (d) => d * Math.PI / 180;
+  const dLat = toRad(b.lat - a.lat), dLng = toRad(b.lng - a.lng);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
+
+/* ============================================================
+   الاتصال بقاعدة البيانات (Supabase REST)
+   ============================================================ */
+const API = {
+  headers(extra) {
+    return Object.assign({
+      'apikey': CONFIG.supabaseKey,
+      'Authorization': 'Bearer ' + CONFIG.supabaseKey,
+      'Content-Type': 'application/json'
+    }, extra || {});
+  },
+  async req(path, opts) {
+    const res = await fetch(CONFIG.supabaseUrl + '/rest/v1/' + path, Object.assign({ headers: this.headers() }, opts || {}));
+    const text = await res.text();
+    if (!res.ok) throw new Error(text || ('HTTP ' + res.status));
+    return text ? JSON.parse(text) : null;
+  },
+  listOrders() {
+    return this.req('orders?select=*&order=id.desc&limit=100');
+  },
+  getOrder(id) {
+    return this.req('orders?select=*&id=eq.' + encodeURIComponent(id)).then((r) => (r && r[0]) || null);
+  },
+  createOrder(o) {
+    return this.req('orders', {
+      method: 'POST',
+      headers: this.headers({ 'Prefer': 'return=representation' }),
+      body: JSON.stringify(o)
+    }).then((r) => r && r[0]);
+  },
+  patchOrder(id, patch) {
+    return this.req('orders?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: this.headers({ 'Prefer': 'return=representation' }),
+      body: JSON.stringify(Object.assign({ updated_at: new Date().toISOString() }, patch))
+    });
+  },
+  listZones() {
+    return this.req('zones?select=*&order=id.asc');
+  },
+  createZone(z) {
+    return this.req('zones', { method: 'POST', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(z) }).then((r) => r && r[0]);
+  },
+  patchZone(id, patch) {
+    return this.req('zones?id=eq.' + encodeURIComponent(id), { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=representation' }), body: JSON.stringify(patch) });
+  },
+  deleteZone(id) {
+    return this.req('zones?id=eq.' + encodeURIComponent(id), { method: 'DELETE' });
+  },
+  async getBaseFee() {
+    const r = await this.req('settings?select=*&key=eq.base_fee');
+    return r && r[0] ? r[0].value : '';
+  },
+  setSetting(key, value) {
+    return this.req('settings?on_conflict=key', {
+      method: 'POST',
+      headers: this.headers({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify([{ key: key, value: String(value) }])
+    });
+  }
+};
+
+/* ============================================================
+   حالة الواجهة
+   ============================================================ */
+const state = {
+  route: 'customer',
+  view: 'home',                 // home | place | checkout | done | track
+  restaurantId: null,
+  cart: {},
+  draft: { name: '', phone: '', address: '', notes: '', lat: null, lng: null },
+  placedOrder: null,
+  orders: [],
+  zones: [],
+  baseFee: '',
+  signature: '',
+  maps: [],
+  dashTab: 'orders',
+  driverId: localStorage.getItem('tawseel.driver') || null,
+  supportPhone: '',
+  openMap: {},
+  mapZoom: 14,
+  newZonePick: null,
+  busy: false,
+  error: ''
+};
+
+function clearMaps() {
+  state.maps.forEach((m) => { try { m.remove(); } catch (e) {} });
+  state.maps = [];
+}
+
+function mountMap(node, center, zoom) {
+  const map = L.map(node, { zoomControl: true, attributionControl: true }).setView(center, zoom || 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  }).addTo(map);
+  state.maps.push(map);
+  return map;
+}
+
+function pin(color, label) {
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:26px;height:26px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${color};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)"></div>`,
+    iconSize: [26, 26], iconAnchor: [13, 26], popupAnchor: [0, -24]
+  });
+}
+
+/* ============================================================
+   التبويبات والتوجيه
+   ============================================================ */
+const ROUTES = [
+  { id: 'customer', label: 'العميل', icon: '🛒' },
+  { id: 'dash', label: 'التوزيع', icon: '📋' },
+  { id: 'driver', label: 'الطيار', icon: '🛵' }
+];
+
+function go(route, opts) {
+  state.route = route;
+  if (opts && opts.view) state.view = opts.view;
+  if (route !== 'customer' && !opts) state.view = 'home';
+  render();
+  window.scrollTo(0, 0);
+}
+
+function renderTabs() {
+  const nav = $('#tabs');
+  nav.innerHTML = ROUTES.map((r) =>
+    `<button data-route="${r.id}" class="${state.route === r.id ? 'on' : ''}"><span class="ic">${r.icon}</span>${r.label}</button>`
+  ).join('');
+  nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => go(b.dataset.route)));
+}
+
+function render() {
+  clearMaps();
+  document.title = CONFIG.appName;
+  document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
+  renderTabs();
+  const app = $('#app');
+  if (state.route === 'customer') app.innerHTML = customerHTML();
+  else if (state.route === 'dash') app.innerHTML = dashHTML();
+  else app.innerHTML = driverHTML();
+  wire();
+}
+
+/* ============================================================
+   صفحة العميل
+   ============================================================ */
+function cartLines() {
+  const out = [];
+  Object.keys(state.cart).forEach((key) => {
+    const [rid, iid] = key.split(':');
+    const place = CONFIG.restaurants.find((r) => r.id === rid);
+    const item = place && place.items.find((i) => i.id === iid);
+    const qty = state.cart[key];
+    if (place && item && qty > 0) out.push({ rid, place, item, qty, line: item.price * qty });
+  });
+  return out;
+}
+function cartCount() { return cartLines().reduce((s, l) => s + l.qty, 0); }
+function itemsTotal() { return cartLines().reduce((s, l) => s + l.line, 0); }
+
+function zoneFor(point, zones) {
+  if (!point || !zones.length) return null;
+  let best = null;
+  zones.forEach((z) => {
+    const d = distanceM(point, { lat: num(z.lat), lng: num(z.lng) });
+    if (d <= num(z.radius_m) && (!best || d < best.d)) best = { zone: z, d };
+  });
+  return best ? best.zone : null;
+}
+
+function feeFor(point) {
+  if (!point) return { fee: null, zone: null, reason: 'choose' };
+  const zone = zoneFor(point, state.zones);
+  if (zone) return { fee: num(zone.price), zone, reason: 'zone' };
+  if (String(state.baseFee).trim() !== '') return { fee: num(state.baseFee), zone: null, reason: 'base' };
+  return { fee: null, zone: null, reason: 'unavailable' };
+}
+
+function appbar(sub) {
+  return `<div class="appbar">
+    <div class="brand">
+      <div class="logo">${esc(CONFIG.appName.slice(0, 1))}</div>
+      <div><h1>${esc(CONFIG.appName)}</h1><p>${esc(sub || CONFIG.tagline)}</p></div>
+    </div>
+  </div>`;
+}
+
+function customerHTML() {
+  if (state.view === 'place') return placeHTML();
+  if (state.view === 'checkout') return checkoutHTML();
+  if (state.view === 'done') return doneHTML();
+  if (state.view === 'track') return trackHTML();
+  const c = cartCount();
+  return `${appbar()}
+  <div class="card">
+    <h2>المطاعم المتاحة</h2>
+    <p class="muted" style="margin-top:-4px">اختار مطعم وابدأ أوردرك.</p>
+  </div>
+  ${CONFIG.restaurants.map((r) => `
+    <button class="place" data-place="${r.id}">
+      <span class="icon">${r.emoji || '🍽️'}</span>
+      <span style="flex:1"><b>${esc(r.name)}</b><small>${esc(r.area)}</small></span>
+      <span class="muted">›</span>
+    </button>`).join('')}
+  ${c ? cartBar() : ''}
+  ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}
+  <div class="footer-note">نسخة تجريبية — الأوردرات بتتحفظ فعلياً في قاعدة البيانات.</div>`;
+}
+
+function cartBar() {
+  return `<div class="cartbar"><div class="inner">
+    <span><b>${cartCount()}</b> صنف · <b>${money(itemsTotal())}</b></span>
+    <button class="btn" style="background:#fff;color:var(--brand)" data-go="checkout">أكمل الأوردر</button>
+  </div></div>`;
+}
+
+function placeHTML() {
+  const place = CONFIG.restaurants.find((r) => r.id === state.restaurantId);
+  if (!place) { state.view = 'home'; return customerHTML(); }
+  return `${appbar(place.name)}
+  <div class="card">
+    <div class="row"><h2>${esc(place.name)}</h2><span class="muted">${esc(place.area)}</span></div>
+    ${place.items.map((it) => {
+      const key = place.id + ':' + it.id;
+      const qty = state.cart[key] || 0;
+      return `<div class="item">
+        <div><b>${esc(it.name)}</b><div class="price">${money(it.price)}</div></div>
+        <div class="qty">
+          ${qty > 0 ? `<button data-dec="${key}">−</button><span>${qty}</span>` : ''}
+          <button class="add" data-inc="${key}">+</button>
+        </div>
+      </div>`;
+    }).join('')}
+  </div>
+  <button class="btn btn-ghost btn-block" data-go="home">رجوع للمطاعم</button>
+  ${cartCount() ? cartBar() : ''}`;
+}
+
+function checkoutHTML() {
+  const lines = cartLines();
+  if (!lines.length) { state.view = 'home'; return customerHTML(); }
+  const f = feeFor(state.draft.lat != null ? { lat: state.draft.lat, lng: state.draft.lng } : null);
+  const total = itemsTotal() + (f.fee || 0);
+  const canOrder = !state.busy && state.draft.name.trim() && state.draft.phone.trim() && state.draft.address.trim() && state.draft.lat != null && f.fee != null;
+  return `${appbar('تأكيد الأوردر')}
+  ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+  <div class="card">
+    <h2>الأوردر</h2>
+    ${lines.map((l) => `<div class="item"><span>${esc(l.item.name)} × ${l.qty}</span><b>${money(l.line)}</b></div>`).join('')}
+    <div class="item"><span>الأصناف</span><b>${money(itemsTotal())}</b></div>
+    <div class="item"><span id="fee-label">التوصيل</span><b id="fee-val">—</b></div>
+    <div class="item" style="border-top:1px solid var(--line);border-bottom:0"><b>الإجمالي</b><span class="total" id="total-val">${money(total)}</span></div>
+  </div>
+
+  <div class="card">
+    <h2>بياناتك</h2>
+    <div class="field"><label>الاسم</label><input id="f-name" value="${esc(state.draft.name)}" placeholder="اسمك"></div>
+    <div class="field"><label>الموبايل</label><input id="f-phone" value="${esc(state.draft.phone)}" inputmode="tel" placeholder="01xxxxxxxxx"></div>
+    <div class="field"><label>العنوان (وصف المكان)</label><input id="f-address" value="${esc(state.draft.address)}" placeholder="مثال: شارع ٢٣ يوليو، عمارة ٥، الدور ٣"></div>
+    <div class="field"><label>ملاحظات (اختياري)</label><input id="f-notes" value="${esc(state.draft.notes)}" placeholder="أي تفاصيل تهم الطيار"></div>
+  </div>
+
+  <div class="card">
+    <h2>مكان التسليم على الخريطة</h2>
+    <p class="muted" style="margin-top:-4px">دوس على الخريطة عند مكانك، أو ابحث بالعنوان.</p>
+    <div class="search-wrap">
+      <input id="f-search" placeholder="اكتب اسم الشارع أو المنطقة">
+      <button class="btn btn-soft btn-sm" id="btn-search">ابحث</button>
+    </div>
+    <div class="map" id="map-pick"></div>
+    <div class="map-tools">
+      <button class="btn btn-ghost btn-sm" id="btn-geo">📍 موقعي الحالي</button>
+      <span class="muted" id="geo-info">${state.draft.lat != null ? 'تم تحديد الموقع' : 'لسه محددتش الموقع'}</span>
+    </div>
+    <div class="error" id="unavail" style="margin-top:10px;margin-bottom:0;display:none">التوصيل مش متاح للمنطقة دي.</div>
+  </div>
+
+  <button class="btn btn-primary btn-block" id="btn-confirm" ${canOrder ? '' : 'disabled'}>${state.busy ? 'جاري الإرسال…' : 'تأكيد الأوردر — ' + money(total)}</button>
+  <div style="height:10px"></div>
+  <button class="btn btn-ghost btn-block" data-go="home">رجوع</button>`;
+}
+
+function doneHTML() {
+  const o = state.placedOrder;
+  if (!o) { state.view = 'home'; return customerHTML(); }
+  return `${appbar('تم الأوردر')}
+  <div class="card ok-box">
+    <div class="muted">رقم الأوردر</div>
+    <div class="big">#${String(o.id).padStart(3, '0')}</div>
+    <p class="muted">استلمناه وهيظهر في لوحة التوزيع حالاً.</p>
+    <button class="btn btn-primary btn-block" id="btn-track">تابع حالة الأوردر</button>
+  </div>
+  ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}
+  <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
+}
+
+function stepsHTML(status) {
+  const order = ['new', 'assigned', 'picked', 'delivered'];
+  const idx = order.indexOf(status);
+  return `<div class="steps">${order.map((s, i) =>
+    `<div class="${i <= idx ? 'on' : ''}"><div class="bar"></div>${STATUS[s].label}</div>`).join('')}</div>`;
+}
+
+function trackHTML() {
+  const o = state.placedOrder;
+  if (!o) { state.view = 'home'; return customerHTML(); }
+  return `${appbar('حالة الأوردر')}
+  <div class="card">
+    <div class="row"><h2>أوردر #${String(o.id).padStart(3, '0')}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
+    ${stepsHTML(o.status)}
+    <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : 'لسه بيتم تعيين طيار.'}</p>
+  </div>
+  <div class="card">
+    <div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>
+    <div class="item"><span>التوصيل${o.zone_name ? ' — ' + esc(o.zone_name) : ''}</span><b>${money(o.delivery_fee)}</b></div>
+    <div class="item"><b>الإجمالي</b><span class="total">${money(o.total)}</span></div>
+  </div>
+  <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
+}
+
+/* ============================================================
+   لوحة التوزيع
+   ============================================================ */
+function dashHTML() {
+  return `${appbar('لوحة التوزيع')}
+  <div class="driver-chips" style="margin-bottom:14px">
+    <button data-dashtab="orders" class="${state.dashTab === 'orders' ? 'on' : ''}">الأوردرات</button>
+    <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
+    <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
+  </div>
+  ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : settingsPanel())}`;
+}
+
+function ordersPanel() {
+  if (!state.orders.length) return `<div class="card empty">مفيش أوردرات لسه. اعمل أوردر من صفحة العميل.</div>`;
+  return state.orders.map((o) => {
+    const s = STATUS[o.status] || STATUS.new;
+    const items = (o.items || []).map((i) => `${esc(i.name)} × ${i.qty}`).join('، ');
+    return `<div class="order">
+      <div class="head">
+        <span class="num">#${String(o.id).padStart(3, '0')}</span>
+        <span class="chip ${s.cls}">${s.label}</span>
+      </div>
+      <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      <ul><li>${items}</li></ul>
+      <div class="path">
+        <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
+        <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
+      </div>
+      <div class="row">
+        <span class="muted">توصيل ${money(o.delivery_fee)}${o.zone_name ? ' — ' + esc(o.zone_name) : ''} · إجمالي <b class="total">${money(o.total)}</b></span>
+        <button class="btn btn-soft btn-sm" data-map="${o.id}">الخريطة</button>
+      </div>
+      ${state.openMap && state.openMap[o.id] ? `<div class="map" id="dash-map-${o.id}" style="margin-top:10px"></div>` : ''}
+      <div class="row" style="margin-top:10px">
+        ${o.status === 'new' || !o.driver_id
+          ? `<select class="btn btn-ghost btn-sm" data-driver-select="${o.id}" style="flex:1">
+               <option value="">اختار طيار…</option>
+               ${CONFIG.drivers.map((d) => `<option value="${d.id}" ${o.driver_id === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+             </select>
+             <button class="btn btn-primary btn-sm" data-assign="${o.id}">تعيين</button>`
+          : `<span class="muted">الطيار: <b>${esc(o.driver_name)}</b></span>
+             <button class="btn btn-ghost btn-sm" data-reassign="${o.id}">تغيير الطيار</button>`}
+      </div>
+      ${state.openMap && state.openMap[o.id] ? `<div class="map-tools"><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${dirsUrl(o)}">افتح الاتجاهات</a></div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function dirsUrl(o) {
+  return `https://www.google.com/maps/dir/?api=1&origin=${o.pickup_lat},${o.pickup_lng}&destination=${o.drop_lat},${o.drop_lng}&travelmode=driving`;
+}
+
+function zonesPanel() {
+  return `
+  <div class="card">
+    <h2>مناطق التوصيل وسعر كل منطقة</h2>
+    <p class="muted" style="margin-top:-4px">السعر ده اللي بيتحسب للعميل حسب مكانه.</p>
+    ${state.zones.length ? state.zones.map((z) => `
+      <div class="order">
+        <div class="field" style="margin-bottom:8px"><label>اسم المنطقة</label><input data-zname="${z.id}" value="${esc(z.name)}"></div>
+        <div style="display:flex;gap:8px">
+          <div class="field" style="flex:1;margin-bottom:8px"><label>السعر</label><input data-zprice="${z.id}" inputmode="decimal" value="${num(z.price)}"></div>
+          <div class="field" style="flex:1;margin-bottom:8px"><label>نصف القطر (متر)</label><input data-zradius="${z.id}" inputmode="numeric" value="${num(z.radius_m)}"></div>
+        </div>
+        <div class="muted" style="font-size:12px;margin-bottom:8px">المركز: ${num(z.lat).toFixed(4)}، ${num(z.lng).toFixed(4)}</div>
+        <div class="row">
+          <button class="btn btn-soft btn-sm" data-zsave="${z.id}">حفظ التعديل</button>
+          <button class="btn btn-ghost btn-sm" data-zdel="${z.id}">حذف</button>
+        </div>
+      </div>`).join('') : `<div class="empty">مفيش مناطق. ضيف منطقة من تحت.</div>`}
+  </div>
+
+  <div class="card">
+    <h2>إضافة منطقة</h2>
+    <p class="muted" style="margin-top:-4px">دوس على الخريطة عند مركز المنطقة.</p>
+    <div class="field"><label>اسم المنطقة</label><input id="nz-name" placeholder="مثال: الزهور"></div>
+    <div style="display:flex;gap:8px">
+      <div class="field" style="flex:1"><label>السعر</label><input id="nz-price" inputmode="decimal" placeholder="15"></div>
+      <div class="field" style="flex:1"><label>نصف القطر (متر)</label><input id="nz-radius" inputmode="numeric" value="1500"></div>
+    </div>
+    <div class="map" id="map-zone"></div>
+    <div class="muted" id="nz-info" style="margin-top:6px">${state.newZonePick ? 'تم تحديد مركز المنطقة' : 'لسه محددتش المركز على الخريطة'}</div>
+    <div style="height:8px"></div>
+    <button class="btn btn-primary btn-block" id="btn-addzone">إضافة المنطقة</button>
+  </div>`;
+}
+
+function settingsPanel() {
+  return `
+  <div class="card">
+    <h2>رقم الدعم</h2>
+    <p class="muted" style="margin-top:-4px">الرقم ده بيظهر للعميل وللطيار.</p>
+    <div class="field"><input id="s-support" value="${esc(state.supportPhone)}" inputmode="tel" placeholder="01xxxxxxxxx"></div>
+    <button class="btn btn-primary btn-sm" id="btn-save-support">حفظ رقم الدعم</button>
+  </div>
+  <div class="card">
+    <h2>سعر أساسي للتوصيل</h2>
+    <p class="muted" style="margin-top:-4px">بيتطبق على أي مكان بره المناطق. سيبه فاضي يعني التوصيل بره المناطق مش متاح.</p>
+    <div class="field"><input id="s-base" value="${esc(state.baseFee)}" inputmode="decimal" placeholder="فاضي = مش متاح"></div>
+    <button class="btn btn-primary btn-sm" id="btn-save-base">حفظ السعر الأساسي</button>
+  </div>
+  <div class="card">
+    <h2>بيانات التطبيق</h2>
+    <div class="item"><span>الاسم</span><b>${esc(CONFIG.appName)}</b></div>
+    <div class="item"><span>اللون</span><b style="color:${esc(CONFIG.brandColor)}">${esc(CONFIG.brandColor)}</b></div>
+    <div class="item"><span>عدد المطاعم</span><b>${CONFIG.restaurants.length}</b></div>
+    <div class="item"><span>عدد الطيارين</span><b>${CONFIG.drivers.length}</b></div>
+  </div>`;
+}
+
+/* ============================================================
+   شاشة الطيار
+   ============================================================ */
+function driverHTML() {
+  const me = CONFIG.drivers.find((d) => d.id === state.driverId);
+  const mine = state.orders.filter((o) => o.driver_id === state.driverId && o.status !== 'delivered');
+  const done = state.orders.filter((o) => o.driver_id === state.driverId && o.status === 'delivered');
+  return `${appbar(me ? 'الطيار: ' + me.name : 'شاشة الطيار')}
+  <div class="driver-chips">
+    ${CONFIG.drivers.map((d) => `<button data-driver="${d.id}" class="${state.driverId === d.id ? 'on' : ''}">${esc(d.name)}</button>`).join('')}
+  </div>
+  ${!me ? `<div class="card empty">اختار اسمك من فوق عشان تشوف أوردراتك.</div>` : ''}
+  ${me && !mine.length ? `<div class="card empty">مفيش أوردرات معاك دلوقتي.</div>` : ''}
+  ${mine.map((o) => `
+    <div class="order">
+      <div class="head">
+        <span class="num">#${String(o.id).padStart(3, '0')}</span>
+        <span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span>
+      </div>
+      <div><b>${esc(o.customer_name)}</b> · <span class="muted">${esc(o.customer_phone)}</span></div>
+      <div class="path">
+        <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
+        <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
+      </div>
+      <div class="map" id="drv-map-${o.id}"></div>
+      <div class="map-tools">
+        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${dirsUrl(o)}">افتح الاتجاهات</a>
+        ${state.supportPhone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(state.supportPhone)}">كلم الدعم</a>` : ''}
+        ${o.customer_phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(o.customer_phone)}">كلم العميل</a>` : ''}
+      </div>
+      <div class="row" style="margin-top:10px">
+        ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
+        ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
+      </div>
+      <div class="muted" style="margin-top:6px">إجمالي التحصيل: <b>${money(o.total)}</b></div>
+    </div>`).join('')}
+  ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
+    `<div class="item"><span>#${String(o.id).padStart(3, '0')} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
+  ${state.supportPhone ? `<div class="note">لو فيه مشكلة في التوصيل أو استلام الأوردر، كلم الدعم: <a href="tel:${esc(state.supportPhone)}" style="color:inherit;font-weight:800">${esc(state.supportPhone)}</a></div>` : ''}`;
+}
+
+/* ============================================================
+   ربط الأحداث
+   ============================================================ */
+function wire() {
+  document.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { state.view = b.dataset.go; state.error = ''; render(); }; });
+  document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => { state.restaurantId = b.dataset.place; state.view = 'place'; render(); }; });
+  document.querySelectorAll('[data-inc]').forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.inc, rid = k.split(':')[0];
+      const other = Object.keys(state.cart).find((x) => x.split(':')[0] !== rid);
+      if (other) state.cart = {};
+      state.cart[k] = (state.cart[k] || 0) + 1;
+      render();
+    };
+  });
+  document.querySelectorAll('[data-dec]').forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.dec;
+      state.cart[k] = Math.max(0, (state.cart[k] || 0) - 1);
+      if (!state.cart[k]) delete state.cart[k];
+      render();
+    };
+  });
+
+  if (state.route === 'customer') {
+    const t = $('#btn-track');
+    if (t) t.onclick = () => { state.view = 'track'; render(); };
+    if (state.view === 'checkout') wireCheckout();
+  }
+  if (state.route === 'dash') wireDash();
+  if (state.route === 'driver') wireDriver();
+}
+
+/* ---------- صفحة العميل ---------- */
+function wireCheckout() {
+  const bind = (id, key) => { const el = $('#' + id); if (el) el.oninput = () => { state.draft[key] = el.value; updateFee(); }; };
+  bind('f-name', 'name'); bind('f-phone', 'phone'); bind('f-address', 'address'); bind('f-notes', 'notes');
+
+  const node = $('#map-pick');
+  if (node) {
+    const start = state.draft.lat != null ? [state.draft.lat, state.draft.lng] : CONFIG.center;
+    const map = mountMap(node, start, state.mapZoom || 14);
+    let marker = null;
+    const setPoint = (lat, lng, zoom) => {
+      state.draft.lat = lat; state.draft.lng = lng;
+      if (marker) marker.setLatLng([lat, lng]);
+      else marker = L.marker([lat, lng], { icon: pin(CONFIG.brandColor), draggable: true }).addTo(map);
+      marker.on('dragend', () => { const p = marker.getLatLng(); state.draft.lat = p.lat; state.draft.lng = p.lng; updateFee(); });
+      if (zoom) map.setView([lat, lng], zoom);
+      updateFee();
+    };
+    if (state.draft.lat != null) setPoint(state.draft.lat, state.draft.lng);
+    map.on('click', (e) => setPoint(e.latlng.lat, e.latlng.lng));
+    map.on('zoomend', () => { state.mapZoom = map.getZoom(); });
+    state.setPoint = setPoint;
+
+    const geo = $('#btn-geo');
+    if (geo) geo.onclick = () => {
+      if (!navigator.geolocation) { alert('جهازك مش بيدعم تحديد الموقع'); return; }
+      geo.textContent = '… جاري التحديد';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { geo.textContent = '📍 موقعي الحالي'; setPoint(pos.coords.latitude, pos.coords.longitude, 16); },
+        () => { geo.textContent = '📍 موقعي الحالي'; alert('مقدرناش نجيب موقعك، دوس على الخريطة.'); },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    };
+
+    const sBtn = $('#btn-search');
+    const sInp = $('#f-search');
+    if (sBtn && sInp) sBtn.onclick = async () => {
+      const q = sInp.value.trim();
+      if (!q) return;
+      sBtn.textContent = '…';
+      try {
+        const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=eg&q=' + encodeURIComponent(q));
+        const arr = await res.json();
+        if (arr && arr[0]) {
+          setPoint(Number(arr[0].lat), Number(arr[0].lon), 15);
+          if (!state.draft.address.trim()) { state.draft.address = arr[0].display_name.split(',').slice(0, 3).join('، '); const a = $('#f-address'); if (a) a.value = state.draft.address; }
+        } else { alert('مفيش نتايج للعنوان ده. دوس على الخريطة.'); }
+      } catch (e) { alert('البحث مش شغال دلوقتي، دوس على الخريطة.'); }
+      sBtn.textContent = 'ابحث';
+      updateFee();
+    };
+  }
+
+  const btn = $('#btn-confirm');
+  if (btn) btn.onclick = placeOrder;
+  updateFee();
+}
+
+function updateFee() {
+  const p = state.draft.lat != null ? { lat: state.draft.lat, lng: state.draft.lng } : null;
+  const f = feeFor(p);
+  const total = itemsTotal() + (f.fee || 0);
+  const fl = $('#fee-label'), fv = $('#fee-val'), tv = $('#total-val'), un = $('#unavail'), gi = $('#geo-info'), btn = $('#btn-confirm');
+  if (fl) fl.textContent = 'التوصيل' + (f.zone ? ' — ' + f.zone.name : (f.reason === 'base' ? ' — سعر أساسي' : ''));
+  if (fv) fv.textContent = f.fee == null ? '—' : money(f.fee);
+  if (tv) tv.textContent = money(total);
+  if (un) un.style.display = (f.reason === 'unavailable' && p) ? 'block' : 'none';
+  if (gi) gi.textContent = p ? 'تم تحديد الموقع' : 'لسه محددتش الموقع';
+  const ok = !state.busy && state.draft.name.trim() && state.draft.phone.trim() && state.draft.address.trim() && p && f.fee != null;
+  if (btn) { btn.disabled = !ok; btn.textContent = state.busy ? 'جاري الإرسال…' : 'تأكيد الأوردر — ' + money(total); }
+}
+
+async function placeOrder() {
+  if (state.busy) return;
+  const lines = cartLines();
+  if (!lines.length) return;
+  const f = feeFor({ lat: state.draft.lat, lng: state.draft.lng });
+  if (f.fee == null) return;
+  const place = lines[0].place;
+  state.busy = true; state.error = '';
+  updateFee();
+  const payload = {
+    customer_name: state.draft.name.trim(),
+    customer_phone: state.draft.phone.trim(),
+    address_text: state.draft.address.trim(),
+    notes: state.draft.notes.trim() || null,
+    restaurant_id: place.id,
+    restaurant_name: place.name,
+    pickup_lat: place.pickup.lat,
+    pickup_lng: place.pickup.lng,
+    drop_lat: state.draft.lat,
+    drop_lng: state.draft.lng,
+    items: lines.map((l) => ({ name: l.item.name, qty: l.qty, price: l.item.price })),
+    items_total: itemsTotal(),
+    delivery_fee: f.fee,
+    zone_name: f.zone ? f.zone.name : null,
+    total: itemsTotal() + f.fee,
+    status: 'new'
+  };
+  try {
+    const created = await API.createOrder(payload);
+    state.placedOrder = created;
+    state.cart = {};
+    state.draft = { name: '', phone: '', address: '', notes: '', lat: null, lng: null };
+    state.busy = false;
+    state.view = 'done';
+    state.orders = await API.listOrders();
+    state.signature = signatureOf(state.orders);
+    render();
+  } catch (e) {
+    state.busy = false;
+    state.error = 'الأوردر مروحش. جرّب تاني.';
+    render();
+  }
+}
+
+/* ---------- لوحة التوزيع ---------- */
+function wireDash() {
+  document.querySelectorAll('[data-dashtab]').forEach((b) => { b.onclick = () => { state.dashTab = b.dataset.dashtab; render(); }; });
+
+  document.querySelectorAll('[data-map]').forEach((b) => {
+    b.onclick = () => {
+      state.openMap = state.openMap || {};
+      const id = b.dataset.map;
+      state.openMap[id] = !state.openMap[id];
+      render();
+    };
+  });
+  Object.keys(state.openMap || {}).forEach((id) => {
+    if (!state.openMap[id]) return;
+    const o = state.orders.find((x) => String(x.id) === String(id));
+    const node = $('#dash-map-' + id);
+    if (!o || !node) return;
+    const map = mountMap(node, [o.pickup_lat, o.pickup_lng], 13);
+    L.marker([o.pickup_lat, o.pickup_lng], { icon: pin('#D97706') }).addTo(map).bindPopup('الاستلام: ' + o.restaurant_name);
+    L.marker([o.drop_lat, o.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('التسليم: ' + o.customer_name);
+    map.fitBounds([[o.pickup_lat, o.pickup_lng], [o.drop_lat, o.drop_lng]], { padding: [30, 30] });
+  });
+
+  document.querySelectorAll('[data-assign]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.assign;
+      const sel = document.querySelector('[data-driver-select="' + id + '"]');
+      const did = sel && sel.value;
+      if (!did) { alert('اختار طيار الأول'); return; }
+      const d = CONFIG.drivers.find((x) => x.id === did);
+      b.disabled = true;
+      try {
+        await API.patchOrder(id, { driver_id: d.id, driver_name: d.name, status: 'assigned' });
+        await refreshNow();
+      } catch (e) { alert('التعيين مروحش، جرّب تاني.'); b.disabled = false; }
+    };
+  });
+
+  document.querySelectorAll('[data-reassign]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.reassign;
+      b.disabled = true;
+      try { await API.patchOrder(id, { driver_id: null, driver_name: null, status: 'new' }); await refreshNow(); }
+      catch (e) { b.disabled = false; }
+    };
+  });
+
+  document.querySelectorAll('[data-zsave]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.zsave;
+      const name = document.querySelector('[data-zname="' + id + '"]').value.trim();
+      const price = document.querySelector('[data-zprice="' + id + '"]').value.trim();
+      const radius = document.querySelector('[data-zradius="' + id + '"]').value.trim();
+      b.disabled = true;
+      try {
+        await API.patchZone(id, { name: name, price: num(price), radius_m: Math.round(num(radius)) || 1500 });
+        state.zones = await API.listZones();
+        render();
+      } catch (e) { alert('الحفظ مروحش'); b.disabled = false; }
+    };
+  });
+
+  document.querySelectorAll('[data-zdel]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('تحذف المنطقة دي؟')) return;
+      b.disabled = true;
+      try { await API.deleteZone(b.dataset.zdel); state.zones = await API.listZones(); render(); }
+      catch (e) { b.disabled = false; }
+    };
+  });
+
+  const zmap = $('#map-zone');
+  if (zmap) {
+    const map = mountMap(zmap, state.newZonePick ? [state.newZonePick.lat, state.newZonePick.lng] : CONFIG.center, 12);
+    let marker = null;
+    if (state.newZonePick) marker = L.marker([state.newZonePick.lat, state.newZonePick.lng], { icon: pin('#D97706') }).addTo(map);
+    map.on('click', (e) => {
+      state.newZonePick = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (marker) marker.setLatLng(e.latlng); else marker = L.marker(e.latlng, { icon: pin('#D97706') }).addTo(map);
+      const info = $('#nz-info'); if (info) info.textContent = 'تم تحديد مركز المنطقة';
+    });
+  }
+
+  const addZone = $('#btn-addzone');
+  if (addZone) addZone.onclick = async () => {
+    const name = $('#nz-name').value.trim();
+    const price = $('#nz-price').value.trim();
+    const radius = $('#nz-radius').value.trim();
+    if (!name) { alert('اكتب اسم المنطقة'); return; }
+    if (!state.newZonePick) { alert('دوس على الخريطة عند مركز المنطقة'); return; }
+    addZone.disabled = true;
+    try {
+      await API.createZone({ name: name, price: num(price), lat: state.newZonePick.lat, lng: state.newZonePick.lng, radius_m: Math.round(num(radius)) || 1500 });
+      state.newZonePick = null;
+      state.zones = await API.listZones();
+      render();
+    } catch (e) { alert('المنطقة مضافتش'); addZone.disabled = false; }
+  };
+
+  const sSup = $('#btn-save-support');
+  if (sSup) sSup.onclick = async () => {
+    const v = $('#s-support').value.trim();
+    sSup.disabled = true;
+    try { await API.setSetting('support_phone', v); state.supportPhone = v; sSup.textContent = 'تم الحفظ ✓'; setTimeout(() => { sSup.textContent = 'حفظ رقم الدعم'; sSup.disabled = false; }, 1500); }
+    catch (e) { alert('الحفظ مروحش'); sSup.disabled = false; }
+  };
+  const sBase = $('#btn-save-base');
+  if (sBase) sBase.onclick = async () => {
+    const v = $('#s-base').value.trim();
+    sBase.disabled = true;
+    try { await API.setSetting('base_fee', v); state.baseFee = v; sBase.textContent = 'تم الحفظ ✓'; setTimeout(() => { sBase.textContent = 'حفظ السعر الأساسي'; sBase.disabled = false; }, 1500); }
+    catch (e) { alert('الحفظ مروحش'); sBase.disabled = false; }
+  };
+}
+
+/* ---------- شاشة الطيار ---------- */
+function wireDriver() {
+  document.querySelectorAll('[data-driver]').forEach((b) => {
+    b.onclick = () => { state.driverId = b.dataset.driver; localStorage.setItem('tawseel.driver', state.driverId); render(); };
+  });
+  state.orders.filter((o) => o.driver_id === state.driverId && o.status !== 'delivered').forEach((o) => {
+    const node = $('#drv-map-' + o.id);
+    if (!node) return;
+    const map = mountMap(node, [o.pickup_lat, o.pickup_lng], 13);
+    L.marker([o.pickup_lat, o.pickup_lng], { icon: pin('#D97706') }).addTo(map).bindPopup('الاستلام: ' + o.restaurant_name);
+    L.marker([o.drop_lat, o.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('التسليم: ' + o.customer_name);
+    map.fitBounds([[o.pickup_lat, o.pickup_lng], [o.drop_lat, o.drop_lng]], { padding: [30, 30] });
+  });
+  document.querySelectorAll('[data-pickup]').forEach((b) => {
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.pickup, { status: 'picked' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+  });
+  document.querySelectorAll('[data-delivered]').forEach((b) => {
+    b.onclick = async () => { b.disabled = true; try { await API.patchOrder(b.dataset.delivered, { status: 'delivered' }); await refreshNow(); } catch (e) { b.disabled = false; } };
+  });
+}
+
+/* ============================================================
+   التحديث التلقائي
+   ============================================================ */
+function signatureOf(list) {
+  return (list || []).map((o) => o.id + ':' + o.status + ':' + (o.driver_id || '')).join('|');
+}
+
+async function refreshNow() {
+  try {
+    state.orders = await API.listOrders();
+    state.signature = signatureOf(state.orders);
+  } catch (e) {}
+  render();
+}
+
+async function poll() {
+  const watching = state.route === 'dash' || state.route === 'driver' || (state.route === 'customer' && state.view === 'track');
+  if (!watching) return;
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+  try {
+    const orders = await API.listOrders();
+    if (state.route === 'customer' && state.view === 'track' && state.placedOrder) {
+      const fresh = orders.find((o) => o.id === state.placedOrder.id);
+      if (fresh && (fresh.status !== state.placedOrder.status || fresh.driver_name !== state.placedOrder.driver_name)) {
+        state.placedOrder = fresh;
+        state.orders = orders;
+        render();
+      }
+      return;
+    }
+    const sig = signatureOf(orders);
+    if (sig !== state.signature) {
+      state.orders = orders;
+      state.signature = sig;
+      render();
+    }
+  } catch (e) {}
+}
+
+/* ============================================================
+   التشغيل
+   ============================================================ */
+function applySettings(rows) {
+  (rows || []).forEach((r) => {
+    if (r.key === 'base_fee') state.baseFee = r.value;
+    if (r.key === 'support_phone') state.supportPhone = r.value;
+  });
+}
+
+async function init() {
+  try {
+    const [orders, zones, settings] = await Promise.all([API.listOrders(), API.listZones(), API.req('settings?select=*')]);
+    state.orders = orders || [];
+    state.zones = zones || [];
+    applySettings(settings);
+    state.signature = signatureOf(state.orders);
+  } catch (e) {
+    state.error = 'مش قادر أوصل لقاعدة البيانات. اتأكد من الإنترنت.';
+  }
+  render();
+  setInterval(poll, 4000);
+}
+
+document.addEventListener('DOMContentLoaded', init);
