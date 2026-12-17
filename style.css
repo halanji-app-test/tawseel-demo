@@ -191,3 +191,8 @@ button, .btn, .place, a.btn { cursor: pointer; }
 
 /* تنبيه كل الطيارين مشغولين */
 .notice { background:#FEF3C7; color:#92400E; border-radius:10px; padding:10px 12px; font-size:13px; margin:8px 0 10px; line-height:1.6; }
+
+/* إشعارات اللوحة */
+.notif { display:flex; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--line); font-size:13px; }
+.notif:last-child { border-bottom:0; }
+.notice.ok { background:#ECFDF5; color:#065F46; }
