@@ -178,3 +178,7 @@ button, .btn, .place, a.btn { cursor: pointer; }
   border-color: #0A5A54 !important;
 }
 .tabs button.is-pressed .ic { transform: scale(.9); }
+
+/* تبويبات لوحة التوزيع: أربعة أزرار بتلف بدل ما تتقطع */
+.dash-tabs{flex-wrap:wrap;overflow:visible;gap:6px}
+.dash-tabs button{padding:7px 12px;font-size:13px}
