@@ -234,7 +234,7 @@ const API = {
     return this.req('customers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
   },
   listDrivers() {
-    return this.req('drivers?select=id,name,phone,active,kind,lat,lon,loc_at,created_at&order=id.asc');
+    return this.req('drivers?select=id,name,phone,active,kind,company_id,lat,lon,loc_at,created_at&order=id.asc');
   },
   assignIfWaiting(id, d) {
     return this.req('orders?id=eq.' + id + '&status=eq.waiting&select=id', {
