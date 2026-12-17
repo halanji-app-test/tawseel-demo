@@ -2219,6 +2219,7 @@ async function poll() {
       }
       return;
     }
+    try { state.complaints = await API.listComplaints(); state.ratings = await API.listRatings(); } catch (e) {}
     const sig = signatureOf(orders);
     const changed = sig !== state.signature;
     state.orders = orders;
