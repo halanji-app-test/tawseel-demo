@@ -334,6 +334,8 @@ const state = {
   storeCoupon: null,
   editingProduct: null,
   editProfile: false,
+  geoStatus: 'pending',
+  geoTimer: null,
   guest: false,
   companies: [],
   complaints: [],
@@ -1926,6 +1928,36 @@ function settingsPanel() {
 /* ============================================================
    شاشة الطيار
    ============================================================ */
+
+/* ===== موقع الطيار: GPS تلقائي بدون أي كتابة ===== */
+function saveDriverLoc(me, lat, lon) {
+  me.lat = lat; me.lon = lon; me.loc_at = new Date().toISOString();
+  try { persistDriver(me); } catch (e) {}
+  return API.patchDriver(me.id, { lat: lat, lon: lon, loc_at: me.loc_at }).catch(() => {});
+}
+function locateDriver(force) {
+  const me = state.driver;
+  if (!me || !navigator.geolocation) { if (state.geoStatus !== 'unsupported') { state.geoStatus = 'unsupported'; render(); } return; }
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const lat = Math.round(pos.coords.latitude * 1e5) / 1e5;
+    const lon = Math.round(pos.coords.longitude * 1e5) / 1e5;
+    const changed = me.lat == null || Math.abs(me.lat - lat) > 2e-4 || Math.abs(me.lon - lon) > 2e-4;
+    const wasStatus = state.geoStatus;
+    state.geoStatus = 'ok';
+    if (changed || force) await saveDriverLoc(me, lat, lon);
+    if (changed || wasStatus !== 'ok') { if (state.route === 'driver') render(); }
+  }, (err) => {
+    state.geoStatus = err && err.code === 1 ? 'denied' : 'unavailable';
+    if (state.route === 'driver') render();
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+}
+function startGeoTimer() {
+  if (state.geoTimer) return;
+  state.geoTimer = setInterval(() => {
+    if (state.route === 'driver' && state.driver) locateDriver(false);
+  }, 45000);
+}
+
 function driverHTML() {
   if (!state.driver) return authHTML();
   const me = state.driver;
@@ -1946,12 +1978,16 @@ function driverHTML() {
   </div>
   <div class="card">
     <h2>موقعي</h2>
-    <p class="muted" style="margin-top:-4px">العميل بيشوف مسافتك منه. بنجيبه من الجي بي إس، ولو مش متاح اكتب منطقتك.</p>
-    <div class="search-wrap">
-      <input id="d-loc" placeholder="مثال: المناخ بورسعيد">
-      <button class="btn btn-soft btn-sm" id="btn-d-loc">حدّد</button>
-    </div>
-    <div class="muted" id="d-loc-info">${me.lat != null && me.lon != null ? 'موقعك متسجل ✓' : 'موقعك مش متسجل — العملاء هيشوفوا «مكانه مش محدد»'}</div>
+    ${state.geoStatus === 'ok' ? `<p class="muted" style="margin-top:-4px">موقعك بيتاخد من الـGPS لوحده وبيتحدث كل دقيقة تقريبًا — مش محتاج تكتب حاجة.</p>
+      <div class="notice ok">موقعك متسجل ✓ ${me.lat != null ? '(' + Number(me.lat).toFixed(4) + ', ' + Number(me.lon).toFixed(4) + ')' : ''}</div>`
+    : (state.geoStatus === 'denied' ? `<p class="muted" style="margin-top:-4px">الموقع مقفول للتطبيق. فعّل الموقع من إعدادات الموبايل (الإعدادات ← التطبيقات ← توصيل ← الأذونات ← الموقع ← السماح).</p>
+      <div class="error">مش قادرين ناخد موقعك. لحد ما تفتحه، اكتب منطقتك هنا كحل احتياطي:</div>
+      <div class="search-wrap"><input id="d-loc" placeholder="مثال: المناخ بورسعيد"><button class="btn btn-soft btn-sm" id="btn-d-loc">حدّد</button></div>
+      <div class="muted" id="d-loc-info">${me.lat != null && me.lon != null ? 'موقعك متسجل ✓' : 'موقعك مش متسجل — العملاء هيشوفوا «مكانه مش محدد»'}</div>`
+    : state.geoStatus === 'unsupported' ? `<p class="muted" style="margin-top:-4px">الجهاز ده مش بيدعم تحديد الموقع. اكتب منطقتك:</p>
+      <div class="search-wrap"><input id="d-loc" placeholder="مثال: المناخ بورسعيد"><button class="btn btn-soft btn-sm" id="btn-d-loc">حدّد</button></div>`
+    : `<p class="muted" style="margin-top:-4px">بنجيب موقعك من الـGPS دلوقتي…</p>
+      <div class="muted" id="d-loc-info">لو الموبايل طلب إذن الموقع، دوس «سماح» عشان العملاء يشوفوا مكانك.</div>`)}
   </div>
   ${!mine.length ? `<div class="card empty">مفيش أوردرات معاك دلوقتي.</div>` : ''}
   ${mine.map((o) => `
@@ -2742,18 +2778,8 @@ function wireDriver() {
       if (info) info.textContent = 'معرفناش نجيب المكان ده — جرّب تكتبه بشكل تاني.';
     }
   };
-  if (navigator.geolocation && !state.geoAsked) {
-    state.geoAsked = true;
-    navigator.geolocation.getCurrentPosition(async (pos) => {
-      const lat = Math.round(pos.coords.latitude * 1e5) / 1e5;
-      const lon = Math.round(pos.coords.longitude * 1e5) / 1e5;
-      if (me.lat != null && Math.abs(me.lat - lat) < 2e-4 && Math.abs(me.lon - lon) < 2e-4) return;
-      me.lat = lat; me.lon = lon;
-      persistDriver(me);
-      try { await API.patchDriver(me.id, { lat: lat, lon: lon, loc_at: new Date().toISOString() }); } catch (e) {}
-      if (state.route === 'driver') render();
-    }, () => {}, { timeout: 8000, maximumAge: 60000 });
-  }
+  startGeoTimer();
+  if (!state.geoAsked) { state.geoAsked = true; locateDriver(true); }
   state.orders.filter((o) => String(o.driver_id) === String(me.id) && o.status !== 'delivered').forEach((o) => {
     const node = $('#drv-map-' + o.id);
     if (!node || o.pickup_lat == null || o.drop_lat == null) return;
