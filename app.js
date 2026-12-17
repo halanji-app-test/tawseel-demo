@@ -1124,6 +1124,7 @@ function clockText(d) {
 }
 
 function customerHTML() {
+  if (state.view === 'courier') return courierHTML();
   if (state.view === 'store') return storeHTML();
   if (state.view === 'storeCheckout') return storeCheckoutHTML();
   if (state.view === 'stores') return storesHTML();
@@ -1151,6 +1152,12 @@ function customerHTML() {
     <button data-mode="stores" class="${state.mode === 'stores' ? 'on' : ''}">المتاجر</button>
   </div>
   ${state.mode === 'custom' ? customFormHTML() : (state.mode === 'gov' ? govFormHTML() : menuHomeHTML(c))}`;
+}
+
+function courierHTML() {
+  return `${appbar('اطلب من مندوب')}
+  <button class="btn btn-ghost btn-block" id="btn-courier-back" style="margin-bottom:10px">‹ رجوع</button>
+  ${customFormHTML()}`;
 }
 
 function menuHomeHTML(c) {
@@ -2363,14 +2370,16 @@ function wire() {
     wireStore();
     wireProfile();
     const pathStore = document.getElementById('btn-path-store');
-    if (pathStore) pathStore.onclick = () => { state.view = 'stores'; state.mode = 'stores'; render(); };
+    if (pathStore) pathStore.onclick = () => { state.view = 'stores'; state.mode = 'stores'; render(); window.scrollTo(0, 0); };
     const pathCourier = document.getElementById('btn-path-courier');
-    if (pathCourier) pathCourier.onclick = () => { state.view = 'home'; state.mode = 'custom'; render(); };
+    if (pathCourier) pathCourier.onclick = () => { state.view = 'courier'; state.mode = 'custom'; state.error = ''; render(); window.scrollTo(0, 0); };
+    const courierBack = document.getElementById('btn-courier-back');
+    if (courierBack) courierBack.onclick = () => { state.view = 'home'; render(); window.scrollTo(0, 0); };
     const openStores = document.getElementById('btn-open-stores');
     if (openStores) openStores.onclick = () => { state.view = 'stores'; render(); };
     const t = $('#btn-track');
     if (t) t.onclick = () => { state.view = 'track'; render(); };
-    if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom')) wireCheckout();
+    if (state.view === 'checkout' || (state.view === 'home' && state.mode === 'custom') || state.view === 'courier') wireCheckout();
     if (state.view === 'home' && state.mode === 'gov') {
       const sel = document.getElementById('g-gov');
       if (sel) sel.onchange = () => { state.draft.gov = sel.value; render(); };
