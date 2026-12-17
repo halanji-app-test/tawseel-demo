@@ -335,6 +335,7 @@ const state = {
   editingProduct: null,
   editProfile: false,
   geoStatus: 'pending',
+  drvMapSig: null,
   geoTimer: null,
   guest: false,
   companies: [],
@@ -1467,7 +1468,8 @@ function trackHTML() {
     ${(() => {
       const eta = liveEtaMinutes(o);
       if (!eta || o.status === 'delivered' || o.status === 'canceled') return '';
-      return `<div class="notice ok">وقت الوصول التقديري: <b>~${eta.mins} دقيقة</b> (${eta.km.toFixed(1)} كم) — بيتحدث كل دقيقة.</div>`;
+      const far = eta.km >= 1;
+      return `<div class="notice ok">${far ? `فاضل <b>${eta.km.toFixed(1)} كم</b> — حوالي <b>${eta.mins} دقيقة</b>` : `وقت الوصول التقديري: <b>~${eta.mins} دقيقة</b> (${eta.km.toFixed(1)} كم)`} — بيتحدث كل دقيقة.</div>`;
     })()}
     ${(o.status === 'assigned' || o.status === 'picked') && o.drop_lat != null && driverById(o.driver_id) && driverById(o.driver_id).lat != null ? `<div class="map" id="track-map"></div>` : ''}
     <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
@@ -1672,21 +1674,29 @@ function dirsUrl(o) {
 }
 
 function driversPanel() {
-  if (!myDrivers().length) {
+  const list = myDrivers();
+  if (!list.length) {
     return `<div class="card empty">مفيش طيارين مسجلين لسه.<br>الطيار بيعمل حسابه من تطبيق الطيار.</div>`;
   }
-  return `<div class="card"><h2>الطيارين المسجلين</h2>
-    <p class="muted" style="margin-top:-4px">الحالة بتتحدث لوحده حسب الأوردرات المفتوحة.</p></div>
-  ${myDrivers().map((d) => {
+  const withLoc = list.filter((d) => d.lat != null && d.lon != null);
+  return `<div class="card"><h2>الطيارين على الخريطة</h2>
+    <p class="muted" style="margin-top:-4px">آخر موقع مسجل لكل طيار. الخريطة بتتحدث لوحدها كل دقيقة.</p>
+    ${withLoc.length ? `<div class="map" id="drv-overview-map" style="height:280px"></div>` : '<div class="muted">مفيش مواقع متسجلة لسه — أول ما الطيار يفتح شاشته هيتسجل موقعه من الـGPS.</div>'}
+    <div class="muted" style="font-size:12px;margin-top:8px">لو الطيار قافل التطبيق، الدبوس بيفضل على آخر مكان اتسجل — وآخر تحديث مكتوب جنبه.</div>
+  </div>
+  ${list.map((d) => {
     const mine = state.orders.filter((o) => String(o.driver_id) === String(d.id));
     const open = mine.filter((o) => o.status === 'assigned' || o.status === 'picked');
     const busy = open.length > 0;
+    const rt = ratingAvg('driver', d.id);
+    const loc = d.loc_at ? 'آخر تحديث للموقع: ' + relTime(d.loc_at) : 'الموقع مش متسجل';
     return `<div class="order">
       <div class="head">
         <span class="num">${esc(d.name)}</span>
-        <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول' : 'متاح'}</span>
+        <span class="chip ${busy ? 'assigned' : 'picked'}">${busy ? 'مشغول — معاه أوردر' + (open[0] ? ' ' + ordNo(open[0].id) : '') : 'متاح'}</span>
       </div>
-      <div class="muted">${esc(d.phone)}${ratingAvg('driver', d.id) != null ? ' · ⭐ ' + ratingAvg('driver', d.id) : ''}</div>
+      <div class="muted">${esc(d.phone)}${rt != null ? ' · ⭐ ' + rt : ''}</div>
+      <div class="muted" style="font-size:12px">${esc(loc)}${d.lat != null ? ' · (' + Number(d.lat).toFixed(4) + ', ' + Number(d.lon).toFixed(4) + ')' : ''}</div>
       <div class="row" style="margin-top:8px">
         <span class="muted">أوردرات مفتوحة: <b>${open.length}</b></span>
         <span class="muted">إجمالي أوردراته: <b>${mine.length}</b></span>
@@ -2273,6 +2283,7 @@ function wire() {
         const map = mountMap(node, [t.drop_lat, t.drop_lng], 13);
         L.marker([t.drop_lat, t.drop_lng], { icon: pin('#1F8A5B') }).addTo(map).bindPopup('عنوان التسليم');
         L.marker([dm.lat, dm.lon], { icon: pin('#0F766E') }).addTo(map).bindPopup('الطيار: ' + (dm.name || ''));
+        L.polyline([[dm.lat, dm.lon], [t.drop_lat, t.drop_lng]], { color: CONFIG.brandColor, weight: 4, opacity: 0.7, dashArray: '8 6' }).addTo(map);
         map.fitBounds([[t.drop_lat, t.drop_lng], [dm.lat, dm.lon]], { padding: [30, 30] });
       }
       if (state.etaTimer) { clearInterval(state.etaTimer); }
@@ -2527,6 +2538,24 @@ async function placeOrder() {
 /* ---------- لوحة التوزيع ---------- */
 function wireDash() {
   document.querySelectorAll('[data-dashtab]').forEach((b) => { b.onclick = () => { state.dashTab = b.dataset.dashtab; render(); }; });
+  const ovMap = document.getElementById('drv-overview-map');
+  if (ovMap) {
+    const pts = myDrivers().filter((d) => d.lat != null && d.lon != null);
+    const sig = JSON.stringify(pts.map((d) => [d.id, d.lat, d.lon]));
+    if (pts.length && state.drvMapSig !== sig) {
+      state.drvMapSig = sig;
+      const center = [pts[0].lat, pts[0].lon];
+      const map = mountMap(ovMap, center, 13);
+      const bounds = [];
+      pts.forEach((d) => {
+        const open = state.orders.filter((o) => String(o.driver_id) === String(d.id) && (o.status === 'assigned' || o.status === 'picked'));
+        const label = esc(d.name) + (open.length ? ' — مشغول ' + ordNo(open[0].id) : ' — متاح');
+        L.marker([d.lat, d.lon], { icon: pin(open.length ? '#D97706' : '#0F766E') }).addTo(map).bindPopup(label);
+        bounds.push([d.lat, d.lon]);
+      });
+      if (bounds.length > 1) map.fitBounds(bounds, { padding: [30, 30] });
+    }
+  }
   const cout = document.getElementById('btn-company-out');
   if (cout) cout.onclick = () => { state.companyId = null; state.dashTab = 'orders'; try { sessionStorage.removeItem('tawseel.company'); } catch (e) {} state.locked = true; render(); };
   const coAdd = document.getElementById('btn-co-add');
@@ -2869,6 +2898,13 @@ async function poll() {
     const orders = await API.listOrders();
     if (state.route === 'customer' && state.view === 'track' && state.placedOrder) {
       const fresh = orders.find((o) => o.id === state.placedOrder.id);
+      let moved = false;
+      try {
+        const before = JSON.stringify((state.drivers || []).map((d) => [d.id, d.lat, d.lon]));
+        state.drivers = await API.listDrivers();
+        moved = before !== JSON.stringify(state.drivers.map((d) => [d.id, d.lat, d.lon]));
+      } catch (e) {}
+      if (moved && fresh && (fresh.status === 'assigned' || fresh.status === 'picked')) { state.placedOrder = fresh; render(); return; }
       if (fresh && (fresh.status !== state.placedOrder.status || fresh.driver_name !== state.placedOrder.driver_name)) {
         if (!state.placedOrder.driver_name && fresh.driver_name) {
           state.assignedNotice = fresh.driver_name;
@@ -2881,9 +2917,16 @@ async function poll() {
       }
       return;
     }
-    try { state.complaints = await API.listComplaints(); state.ratings = await API.listRatings(); } catch (e) {}
+    let driversMoved = false;
+    try {
+      const before = JSON.stringify((state.drivers || []).map((d) => [d.id, d.lat, d.lon, d.loc_at]));
+      state.complaints = await API.listComplaints();
+      state.ratings = await API.listRatings();
+      state.drivers = await API.listDrivers();
+      driversMoved = before !== JSON.stringify(state.drivers.map((d) => [d.id, d.lat, d.lon, d.loc_at]));
+    } catch (e) {}
     const sig = signatureOf(orders);
-    const changed = sig !== state.signature;
+    const changed = sig !== state.signature || driversMoved;
     state.orders = orders;
     state.signature = sig;
     notifyChange(orders);
