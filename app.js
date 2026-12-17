@@ -2699,7 +2699,7 @@ function signatureOf(list) {
 async function autoAssignOnce() {
   try {
     const orders = await API.listOrders();
-    const waiting = orders.filter((o) => o.status === 'waiting' && !o.driver_id).sort((a, b) => a.id - b.id);
+    const waiting = orders.filter((o) => o.status === 'waiting' && !o.driver_id).filter((o) => o.store_status !== 'pending').sort((a, b) => a.id - b.id);
     if (!waiting.length) return false;
     const busy = new Set(orders.filter((o) => o.driver_id && (o.status === 'assigned' || o.status === 'picked')).map((o) => String(o.driver_id)));
     const drivers = (state.drivers && state.drivers.length) ? state.drivers : await API.listDrivers();
