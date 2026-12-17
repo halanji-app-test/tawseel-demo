@@ -368,6 +368,7 @@ function render() {
   document.documentElement.style.setProperty('--brand', CONFIG.brandColor);
   renderTabs();
   const app = $('#app');
+  if (state.appMode === 'app' && state.account && state.account.role === 'merchant') state.route = 'merchant';
   if (state.appMode === 'app' && !state.account) {
     if (state.role) { app.innerHTML = authHTML(); wireAuth(); }
     else { app.innerHTML = roleHTML(); wireRole(); }
