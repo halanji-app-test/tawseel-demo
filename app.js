@@ -152,7 +152,7 @@ const API = {
     return this.req('customers?select=*&phone=eq.' + encodeURIComponent(phone)).then((r) => (r && r[0]) || null);
   },
   listDrivers() {
-    return this.req('drivers?select=id,name,phone,active,created_at&order=id.asc');
+    return this.req('drivers?select=id,name,phone,active,lat,lon,loc_at,created_at&order=id.asc');
   },
   patchDriver(id, patch) {
     return this.req('drivers?id=eq.' + id, { method: 'PATCH', headers: this.headers({ 'Prefer': 'return=minimal' }), body: JSON.stringify(patch) });
