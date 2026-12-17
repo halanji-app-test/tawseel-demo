@@ -2092,7 +2092,7 @@ function driverHTML() {
       <div class="row" style="margin-top:10px;margin-bottom:4px">
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
-        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-drv-reject="${o.id}" style="margin-top:8px">مش هقدر استلم</button>${state.rejectFor === o.id ? rejectBox(o) : ''}` : ''}
+        ${(o.status === 'assigned' || o.status === 'picked') ? `<button class="btn btn-ghost btn-block" data-drv-reject="${o.id}" style="margin-top:8px">مش هقدر استلم</button>${String(state.rejectFor || '') === String(o.id) ? rejectBox(o) : ''}` : ''}
       </div>
       ${cardLine(o)}
       ${isDelayed(o) ? `<div class="error">متأخر عن الوقت المتوقع (${etaClock(o)})</div>` : ''}
