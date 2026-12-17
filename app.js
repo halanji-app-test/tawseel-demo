@@ -9,6 +9,9 @@ const CONFIG = {
   brandColor: '#0F766E',
   currency: 'ج.م',
   center: [31.2653, 32.3019],          // بورسعيد
+  etaMin: 35,
+  etaMax: 45,
+  paymentLabel: 'كاش عند الاستلام',
   supabaseUrl: 'https://lmvlqcjroikdkaxoqcjq.supabase.co',
   supabaseKey: 'sb_publishable_fLKf617gj-wLfsr1LOImWw_0-Oo0fe5',
   drivers: [
@@ -62,6 +65,19 @@ const money = (n) => `${Number(n || 0).toFixed(0)} ${CONFIG.currency}`;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ordNo = (id) => '\u2066#' + String(id).padStart(3, '0') + '\u2069';
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const etaRange = () => `${CONFIG.etaMin}–${CONFIG.etaMax} دقيقة`;
+function etaClock(o) {
+  if (!o || !o.created_at) return `${etaRange()}`;
+  const t0 = new Date(o.created_at).getTime();
+  const fmt = (mins) => {
+    const d = new Date(t0 + mins * 60000);
+    let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, '0');
+    const ap = h >= 12 ? 'م' : 'ص'; h = h % 12 || 12;
+    return `${h}:${m} ${ap}`;
+  };
+  return `${fmt(num(o.eta_min) || CONFIG.etaMin)} – ${fmt(num(o.eta_max) || CONFIG.etaMax)}`;
+}
+const payText = (o) => (o && o.payment_method && o.payment_method !== 'cod') ? o.payment_method : CONFIG.paymentLabel;
 
 function distanceM(a, b) {
   const R = 6371000, toRad = (d) => d * Math.PI / 180;
@@ -272,6 +288,7 @@ function customerHTML() {
     <h2>المطاعم المتاحة</h2>
     <p class="muted" style="margin-top:-4px">اختار مطعم وابدأ أوردرك.</p>
   </div>
+  <div class="note">التوصيل في حدود ${etaRange()} · الدفع ${esc(CONFIG.paymentLabel)}.</div>
   ${CONFIG.restaurants.map((r) => `
     <button class="place" data-place="${r.id}">
       <span class="icon">${r.emoji || '🍽️'}</span>
@@ -325,6 +342,8 @@ function checkoutHTML() {
     ${lines.map((l) => `<div class="item"><span>${esc(l.item.name)} × ${l.qty}</span><b>${money(l.line)}</b></div>`).join('')}
     <div class="item"><span>الأصناف</span><b>${money(itemsTotal())}</b></div>
     <div class="item"><span id="fee-label">التوصيل</span><b id="fee-val">—</b></div>
+    <div class="item"><span>وقت التوصيل المتوقع</span><b>${etaRange()}</b></div>
+    <div class="item"><span>طريقة الدفع</span><b>${esc(CONFIG.paymentLabel)}</b></div>
     <div class="item" style="border-top:1px solid var(--line);border-bottom:0"><b>الإجمالي</b><span class="total" id="total-val">${money(total)}</span></div>
   </div>
 
@@ -389,6 +408,8 @@ function trackHTML() {
   <div class="card">
     <div class="item"><span>الأصناف</span><b>${money(o.items_total)}</b></div>
     <div class="item"><span>التوصيل${o.zone_name ? ' — ' + esc(o.zone_name) : ''}</span><b>${money(o.delivery_fee)}</b></div>
+    <div class="item"><span>متوقع الوصول</span><b>${etaClock(o)}</b></div>
+    <div class="item"><span>طريقة الدفع</span><b>${esc(payText(o))}</b></div>
     <div class="item"><b>الإجمالي</b><span class="total">${money(o.total)}</span></div>
   </div>
   <button class="btn btn-ghost btn-block" data-go="home">أوردر جديد</button>`;
@@ -424,6 +445,7 @@ function ordersPanel() {
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
         <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
       </div>
+      <div class="muted" style="font-size:12px">متوقع: ${etaClock(o)} · ${esc(payText(o))}</div>
       <div class="row">
         <span class="muted">توصيل ${money(o.delivery_fee)}${o.zone_name ? ' — ' + esc(o.zone_name) : ''} · إجمالي <b class="total">${money(o.total)}</b></span>
         <button class="btn btn-soft btn-sm" data-map="${o.id}">الخريطة</button>
@@ -530,6 +552,7 @@ function driverHTML() {
         <div class="pt"><span class="dot pick"></span><span>الاستلام: ${esc(o.restaurant_name)}</span></div>
         <div class="pt"><span class="dot drop"></span><span>التسليم: ${esc(o.address_text)}</span></div>
       </div>
+      <div class="muted" style="font-size:12px">متوقع: ${etaClock(o)} · ${esc(payText(o))}</div>
       <div class="map" id="drv-map-${o.id}"></div>
       <div class="map-tools">
         <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${dirsUrl(o)}">افتح الاتجاهات</a>
@@ -540,7 +563,7 @@ function driverHTML() {
         ${o.status === 'assigned' ? `<button class="btn btn-primary btn-block" data-pickup="${o.id}">استلمت الأوردر</button>` : ''}
         ${o.status === 'picked' ? `<button class="btn btn-primary btn-block" data-delivered="${o.id}">سلّمت الأوردر</button>` : ''}
       </div>
-      <div class="muted" style="margin-top:6px">إجمالي التحصيل: <b>${money(o.total)}</b></div>
+      <div class="muted" style="margin-top:6px">إجمالي التحصيل: <b>${money(o.total)}</b> — ${esc(payText(o))}</div>
     </div>`).join('')}
   ${done.length ? `<div class="card"><h2>اتسلّم معاك</h2>${done.slice(0, 5).map((o) =>
     `<div class="item"><span>${ordNo(o.id)} — ${esc(o.customer_name)}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
@@ -677,6 +700,9 @@ async function placeOrder() {
     delivery_fee: f.fee,
     zone_name: f.zone ? f.zone.name : null,
     total: itemsTotal() + f.fee,
+    payment_method: 'cod',
+    eta_min: CONFIG.etaMin,
+    eta_max: CONFIG.etaMax,
     status: 'new'
   };
   try {
