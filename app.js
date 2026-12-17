@@ -331,6 +331,8 @@ const state = {
   storeMerchantId: null,
   storeCart: {},
   storeGov: '',
+  storeQuery: '',
+  storeCat: '',
   storeCoupon: null,
   editingProduct: null,
   editProfile: false,
@@ -571,16 +573,49 @@ function productCard(p, mode) {
   </div>`;
 }
 
-function storesHTML() {
-  const list = state.merchants.filter((m) => productsOf(m.id).length);
-  return `${appbar('متاجر التجار')}
-  <div class="card"><h2>متاجر على توصيل</h2>
-    <p class="muted" style="margin-top:-4px">اختار متجر وشوف أصنافه وأسعاره.</p></div>
-  ${list.length ? list.map((m) => `<button class="place" data-store="${m.id}">
+function storeCategories() {
+  const names = {};
+  state.categories.forEach((c) => { if (c.name) names[c.name] = (names[c.name] || 0) + 1; });
+  return Object.keys(names).sort();
+}
+function storeMatches(m) {
+  const q = (state.storeQuery || '').trim();
+  const cat = state.storeCat || '';
+  const prods = productsOf(m.id);
+  if (!prods.length) return false;
+  if (cat && !prods.some((p) => String(p.category_id) === String(cat))) return false;
+  if (!q) return true;
+  if ((m.name || '').indexOf(q) >= 0) return true;
+  return prods.some((p) => (p.name || '').indexOf(q) >= 0 || (p.description || '').indexOf(q) >= 0);
+}
+function storesListHTML() {
+  const list = state.merchants.filter(storeMatches);
+  if (!list.length) return `<div class="card empty">مفيش متاجر بالاسم/البحث ده. جرّب كلمة تانية.</div>`;
+  return list.map((m) => {
+    const prods = productsOf(m.id);
+    return `<button class="place" data-store="${m.id}">
       <span class="icon">🏪</span>
-      <span style="flex:1"><b>${esc(m.name)}</b><small>${productsOf(m.id).length} صنف · ${esc(m.phone || '')}</small></span>
+      <span style="flex:1"><b>${esc(m.name)}</b><small>${prods.length} صنف · ${esc(m.phone || '')}</small></span>
       <span class="muted">›</span>
-    </button>`).join('') : '<div class="card empty">مفيش متاجر فتحت لسه.</div>'}
+    </button>`;
+  }).join('');
+}
+function storesHTML() {
+  const cats = state.categories;
+  const total = state.merchants.filter((m) => productsOf(m.id).length).length;
+  return `${appbar('المتاجر')}
+  <div class="card">
+    <h2>كل المتاجر</h2>
+    <p class="muted" style="margin-top:-4px">${total} متجر. دوّر على اللي عايزه — لب، عصير، أدوات، أي حاجة — واطلب من أي متجر في أي وقت.</p>
+    <div class="search-wrap">
+      <input id="store-q" value="${esc(state.storeQuery || '')}" placeholder="دوّر على متجر أو صنف (مثال: عصير)">
+    </div>
+    ${cats.length ? `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
+      <button class="btn btn-sm ${state.storeCat ? 'btn-ghost' : 'btn-soft'}" data-store-cat="">الكل</button>
+      ${cats.map((c) => `<button class="btn btn-sm ${String(state.storeCat) === String(c.id) ? 'btn-soft' : 'btn-ghost'}" data-store-cat="${c.id}">${esc(c.name)}</button>`).join('')}
+    </div>` : ''}
+  </div>
+  <div id="stores-list">${storesListHTML()}</div>
   ${supportNote()}`;
 }
 
@@ -592,6 +627,7 @@ function storeHTML() {
   const grouped = cats.map((c) => ({ c, items: prods.filter((p) => String(p.category_id) === String(c.id)) }))
     .concat([{ c: null, items: prods.filter((p) => !p.category_id || !cats.some((c) => String(c.id) === String(p.category_id))) }]);
   return `${appbar(m.name)}
+  ${state.guest ? '' : '<button class="btn btn-ghost btn-block" id="btn-stores-back" style="margin-bottom:10px">‹ كل المتاجر</button>'}
   <div class="card">
     <h2>${esc(m.name)}</h2>
     <p class="muted" style="margin-top:-4px">${esc(m.phone || '')} · الدفع ${esc(CONFIG.paymentLabel)} · التوصيل ${etaRange()}</p>
@@ -709,6 +745,20 @@ async function placeStoreOrder() {
 }
 
 function wireStore() {
+  const q = document.getElementById('store-q');
+  if (q) {
+    q.oninput = () => {
+      state.storeQuery = q.value;
+      const box = document.getElementById('stores-list');
+      if (box) box.innerHTML = storesListHTML();
+      document.querySelectorAll('#stores-list [data-store]').forEach((b) => {
+        b.onclick = () => { state.storeMerchantId = b.dataset.store; state.view = 'store'; state.error = ''; render(); };
+      });
+    };
+  }
+  document.querySelectorAll('[data-store-cat]').forEach((b) => {
+    b.onclick = () => { state.storeCat = b.dataset.storeCat || ''; render(); };
+  });
   document.querySelectorAll('[data-store]').forEach((b) => {
     b.onclick = () => { state.storeMerchantId = b.dataset.store; state.view = 'store'; state.error = ''; render(); };
   });
@@ -724,6 +774,8 @@ function wireStore() {
   if (g) g.onchange = () => { state.storeGov = g.value; render(); };
   const od = document.getElementById('btn-store-order');
   if (od) od.onclick = placeStoreOrder;
+  const sback = document.getElementById('btn-stores-back');
+  if (sback) sback.onclick = () => { state.view = 'stores'; state.mode = 'stores'; render(); };
   const back = document.getElementById('btn-store-back');
   if (back) back.onclick = () => { state.view = 'store'; render(); };
 }
@@ -1088,6 +1140,7 @@ function customerHTML() {
     <button data-mode="custom" class="${state.mode === 'custom' ? 'on' : ''}">اطلب اللي محتاجه</button>
     <button data-mode="menu" class="${state.mode === 'menu' ? 'on' : ''}">من المطاعم</button>
     <button data-mode="gov" class="${state.mode === 'gov' ? 'on' : ''}">شحن لمحافظة</button>
+    <button data-mode="stores" class="${state.mode === 'stores' ? 'on' : ''}">المتاجر</button>
   </div>
   ${state.mode === 'custom' ? customFormHTML() : (state.mode === 'gov' ? govFormHTML() : menuHomeHTML(c))}`;
 }
@@ -2298,7 +2351,7 @@ function wire() {
         if (o) { state.placedOrder = o; state.view = 'track'; render(); }
       };
     });
-    document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; render(); }; });
+    document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.mode; state.error = ''; if (b.dataset.mode === 'stores') state.view = 'stores'; else if (state.view === 'stores') state.view = 'home'; render(); }; });
     wireStore();
     wireProfile();
     const openStores = document.getElementById('btn-open-stores');
