@@ -220,6 +220,8 @@ const state = {
   customers: [],
   chosenDriver: null,
   geoAsked: false,
+  assignedNotice: null,
+  notifSeen: 0,
   driver: null,          // الطيار المسجل دخوله
   drivers: [],           // كل الطيارين المسجلين (من الداتابيز)
   authMode: 'login',     // login | signup
@@ -568,6 +570,7 @@ function trackHTML() {
   <div class="card">
     <div class="row"><h2>أوردر ${ordNo(o.id)}</h2><span class="chip ${STATUS[o.status].cls}">${STATUS[o.status].label}</span></div>
     ${stepsHTML(o.status)}
+    ${state.assignedNotice ? `<div class="notice ok">تم تعيين طيار: <b>${esc(state.assignedNotice)}</b> — في السكة عليك.</div>` : ''}
     <p class="muted" style="margin-top:10px">${o.driver_name ? 'الطيار: ' + esc(o.driver_name) : (o.status === 'waiting' ? 'مستنيين أول طيار يفضى — أول ما يبقى فيه طيار فاضي هيتبعتلك على طول.' : 'لسه بيتم تعيين طيار.')}</p>
   </div>
   ${o.request_text ? `<div class="card"><h2>طلبك</h2><div class="req">${esc(o.request_text)}</div></div>` : ''}
@@ -593,10 +596,11 @@ function dashHTML() {
     <button data-dashtab="zones" class="${state.dashTab === 'zones' ? 'on' : ''}">أسعار التوصيل</button>
     <button data-dashtab="drivers" class="${state.dashTab === 'drivers' ? 'on' : ''}">الطيارين</button>
     <button data-dashtab="customers" class="${state.dashTab === 'customers' ? 'on' : ''}">العملاء</button>
+    <button data-dashtab="notifs" class="${state.dashTab === 'notifs' ? 'on' : ''}">🔔 الإشعارات</button>
     <button data-dashtab="settings" class="${state.dashTab === 'settings' ? 'on' : ''}">الإعدادات</button>
   </div>
   ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : settingsPanel())))}`;
+  ${state.dashTab === 'orders' ? ordersPanel() : (state.dashTab === 'zones' ? zonesPanel() : (state.dashTab === 'drivers' ? driversPanel() : (state.dashTab === 'customers' ? customersPanel() : (state.dashTab === 'notifs' ? notifsPanel() : settingsPanel()))))}`;
 }
 
 function ordersPanel() {
@@ -670,6 +674,35 @@ function driversPanel() {
       </div>
     </div>`;
   }).join('')}`;
+}
+
+function orderEvents() {
+  const ev = [];
+  state.orders.forEach((o) => {
+    const t = o.updated_at || o.created_at;
+    if (o.status === 'delivered' && o.driver_name) ev.push({ at: t, text: o.driver_name + ' سلّم الأوردر ' + ordNo(o.id) + ' وبقى متاح' });
+    else if (o.status === 'assigned' && o.driver_name) ev.push({ at: t, text: (o.customer_picked ? 'العميل اختار ' + o.driver_name + ' للأوردر ' : 'الأوردر ' + ordNo(o.id) + ' اتعيّن أوتوماتيك لـ') + (o.customer_picked ? ordNo(o.id) : o.driver_name) });
+    else if (o.status === 'waiting') ev.push({ at: t, text: 'الأوردر ' + ordNo(o.id) + ' في طابور الانتظار — مستني طيار يفضى' });
+  });
+  return ev.filter((e) => e.at).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 12);
+}
+
+function relTime(iso) {
+  const diff = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diff < 60) return 'دلوقتي';
+  if (diff < 3600) return Math.round(diff / 60) + ' دقيقة';
+  if (diff < 86400) return Math.round(diff / 3600) + ' ساعة';
+  return Math.round(diff / 86400) + ' يوم';
+}
+
+function notifsPanel() {
+  const ev = orderEvents();
+  if (!ev.length) return `<div class="card empty">مفيش إشعارات لسه.</div>`;
+  return `<div class="card"><h2>الإشعارات</h2>
+    <p class="muted" style="margin-top:-4px">آخر الأحداث من الأوردرات — بيتحدث لوحده.</p>
+    <button class="btn btn-ghost btn-sm" id="btn-enable-notif" style="margin:6px 0 10px">شغّل إشعارات المتصفح</button>
+    ${ev.map((e) => `<div class="notif"><span>${esc(e.text)}</span><span class="muted">${relTime(e.at)}</span></div>`).join('')}
+  </div>`;
 }
 
 function customersPanel() {
@@ -1174,6 +1207,14 @@ async function placeOrder() {
 /* ---------- لوحة التوزيع ---------- */
 function wireDash() {
   document.querySelectorAll('[data-dashtab]').forEach((b) => { b.onclick = () => { state.dashTab = b.dataset.dashtab; render(); }; });
+  const en = document.getElementById('btn-enable-notif');
+  if (en) en.onclick = async () => {
+    try {
+      if (!('Notification' in window)) { en.textContent = 'المتصفح مش بيدعم الإشعارات'; return; }
+      const p = await Notification.requestPermission();
+      en.textContent = p === 'granted' ? 'إشعارات المتصفح شغالة ✓' : 'المتصفح رفض الإشعارات';
+    } catch (e) { en.textContent = 'مش متاح هنا'; }
+  };
 
   document.querySelectorAll('[data-map]').forEach((b) => {
     b.onclick = () => {
@@ -1398,6 +1439,10 @@ async function poll() {
     if (state.route === 'customer' && state.view === 'track' && state.placedOrder) {
       const fresh = orders.find((o) => o.id === state.placedOrder.id);
       if (fresh && (fresh.status !== state.placedOrder.status || fresh.driver_name !== state.placedOrder.driver_name)) {
+        if (!state.placedOrder.driver_name && fresh.driver_name) {
+          state.assignedNotice = fresh.driver_name;
+          try { if (window.Notification && Notification.permission === 'granted') new Notification('توصيل', { body: 'الطيار ' + fresh.driver_name + ' اتكلف بأوردرك ' + ordNo(fresh.id) }); } catch (e) {}
+        }
         state.placedOrder = fresh;
         state.orders = orders;
         render();
